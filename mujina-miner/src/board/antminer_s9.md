@@ -86,6 +86,25 @@ no `MUJINA_POOL_URL`, the trial mines to the first pool in the miner's
 own `/etc/bosminer.toml` when that is a Stratum V1 pool, so the stock run
 and the trial are compared on the same pool.
 
+For a soak test of hours or days, `DETACH=1` starts the trial on the
+miner under `nohup`, so it keeps going after SSH disconnects; the stock
+miner still comes back when it ends.
+
+`sample.py` records the miner's hashrate, temperatures and fans once a
+minute, from mujina's API (with `MUJINA_API_LISTEN=0.0.0.0`) or, when
+that is not running, from the stock miner's API, so a stock baseline
+and a trial are measured the same way. `chart.py` draws one or more of
+those files side by side:
+
+```bash
+scripts/s9/sample.py 192.168.1.50 --hours 72 --out stock.jsonl
+MUJINA_API_LISTEN=0.0.0.0 DETACH=1 scripts/s9/run-from-host.sh 192.168.1.50 4320
+scripts/s9/sample.py 192.168.1.50 --hours 72 --out mujina.jsonl
+scripts/s9/chart.py stock.jsonl mujina.jsonl -o s9.svg
+```
+
+Both scripts use only the Python standard library.
+
 To run it by hand on the miner instead:
 
 ```bash
