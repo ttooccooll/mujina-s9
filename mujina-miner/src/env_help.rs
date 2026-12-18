@@ -163,6 +163,113 @@ const GROUPS: &[EnvGroup] = &[
         }],
     },
     EnvGroup {
+        title: "Antminer S9",
+        vars: &[
+            EnvVar {
+                name: "MUJINA_S9",
+                summary: "Run the Antminer S9 hashboards wired to this control board. Set to 0 to leave them alone.",
+                default: Some("detected from the S9's FPGA core"),
+                example: Some("1"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_CHAINS",
+                summary: "Hashboard connectors to use, comma separated. Connectors with no board plugged in are skipped.",
+                default: Some("6,7,8"),
+                example: Some("6,8"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_FREQ_MHZ",
+                summary: "Chip clock in MHz, the same for every chip.",
+                default: Some("650"),
+                example: Some("700"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_VOLTAGE",
+                summary: "Hashboard voltage while mining, 7.95 to 9.43.",
+                default: Some("8.8"),
+                example: Some("8.9"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_OPEN_CORE_VOLTAGE",
+                summary: "Hashboard voltage while the cores are first opened.",
+                default: Some("9.4"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_MIDSTATES",
+                summary: "Midstates per job: 4 uses AsicBoost, 1 turns it off.",
+                default: Some("4"),
+                example: Some("1"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_TICKET_DIFF",
+                summary: "Difficulty of the shares the chips report, a power of two. Higher means fewer, slower-to-show shares.",
+                default: Some("64"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_QUEUE_JOBS",
+                summary: "Jobs kept waiting in the FPGA. Fewer means less stale work after a new block.",
+                default: Some("8"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_ACCEPT_FEWER_CHIPS",
+                summary: "Set to 1 to mine on a hashboard that answers with fewer than 63 chips.",
+                default: Some("unset fails such a board"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_TARGET_TEMP",
+                summary: "Hottest chip temperature in C the fans aim for.",
+                default: Some("80"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_HOT_TEMP",
+                summary: "At this chip temperature the fans run at full speed.",
+                default: Some("95"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_DANGEROUS_TEMP",
+                summary: "At this chip temperature the hashboards are switched off.",
+                default: Some("105"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_FAN_PERCENT",
+                summary: "Run the fans at this fixed duty instead of following temperature. Safety shutdowns still apply.",
+                default: Some("unset follows temperature"),
+                example: Some("70"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_FAN_MIN_PERCENT",
+                summary: "Lowest fan duty the temperature loop may choose.",
+                default: Some("10"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_MIN_FANS",
+                summary: "Fans that must be spinning; fewer switches the hashboards off.",
+                default: Some("1"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_I2C",
+                summary: "I2C bus of the hashboards' voltage controllers.",
+                default: Some("/dev/i2c-0"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_GPIO_ROOT",
+                summary: "Root of the sysfs GPIO tree.",
+                default: Some("/sys/class/gpio"),
+                example: None,
+            },
+        ],
+    },
+    EnvGroup {
         title: "Logging",
         vars: &[
             EnvVar {

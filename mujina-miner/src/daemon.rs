@@ -23,7 +23,10 @@ use crate::{
     },
     scheduler::{self, SourceRegistration, ThreadRegistration},
     stratum_v1::{PoolConfig as StratumPoolConfig, TcpConnector},
-    transport::{CpuDeviceInfo, Device, TransportEvent, UsbTransport, cpu as cpu_transport},
+    transport::{
+        CpuDeviceInfo, Device, PlatformDeviceInfo, TransportEvent, UsbTransport,
+        cpu as cpu_transport, platform as platform_transport,
+    },
 };
 
 /// The main daemon.
@@ -87,6 +90,20 @@ impl Daemon {
                 .send(TransportEvent::InitialEnumerationComplete)
                 .await;
             transport_rxs.push(cpu_rx);
+        }
+
+        // A control board with hashboards wired to it, found once.
+        if let Some(device_type) = platform_board() {
+            let (platform_tx, platform_rx) = mpsc::channel::<TransportEvent>(2);
+            let device = TransportEvent::Connected(Device::Platform(PlatformDeviceInfo {
+                device_id: platform_transport::DeviceId::new(device_type),
+                device_type,
+            }));
+            let _ = platform_tx.send(device).await;
+            let _ = platform_tx
+                .send(TransportEvent::InitialEnumerationComplete)
+                .await;
+            transport_rxs.push(platform_rx);
         }
 
         // Board registration channel: backplane forwards board
@@ -296,5 +313,23 @@ impl Daemon {
 impl Default for Daemon {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The built-in board to run, if any: the Antminer S9 when `MUJINA_S9` is
+/// `1`, or when it is unset and the S9's FPGA core is loaded.
+fn platform_board() -> Option<&'static str> {
+    use crate::board::antminer_s9;
+
+    let wanted = match std::env::var("MUJINA_S9").as_deref() {
+        Ok("1" | "true" | "yes") => true,
+        Ok(_) => false,
+        Err(_) => antminer_s9::detect(),
+    };
+    if wanted {
+        info!("Antminer S9 control board");
+        Some(antminer_s9::DEVICE_TYPE)
+    } else {
+        None
     }
 }
