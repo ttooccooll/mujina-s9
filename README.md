@@ -1,13 +1,17 @@
 # mujina-minerd for the Antminer S9: trial build
 
 Static armv7 musl build of `mujina-minerd`, made with `just build-s9`
-from the `s9` branch at 6ae86fe.
+from the `s9` branch at 7213829.
 SHA256SUMS has its checksum.
 
 This build runs the FPGA core at its real 100 MHz clock, as Braiins OS
 21.04 does: UART divisor 107 at 115740 baud and 7 at 1.5625 Mbaud
 (a 12.5 MHz UART base), and work time counted at 100 MHz. The first
 build used 50 MHz figures, and no chip answered.
+
+Bring-up changes the link speed before it raises the chips' clock, in
+steps, and checks that every chip still answers after each, power
+cycling the chain and starting over if any went quiet.
 
 It also keeps probing for a board's temperature sensor when the first
 probes go unanswered, rather than giving up after three, and holds the fans at full speed
