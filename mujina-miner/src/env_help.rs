@@ -256,6 +256,36 @@ const GROUPS: &[EnvGroup] = &[
                 example: None,
             },
             EnvVar {
+                name: "MUJINA_S9_TUNE",
+                summary: "Set to 1 to tune each chip's clock: clean chips step up, failing ones step down.",
+                default: Some("off"),
+                example: Some("1"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_TUNE_MIN_MHZ",
+                summary: "Lowest clock the tuner gives a chip.",
+                default: Some("500"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_TUNE_MAX_MHZ",
+                summary: "Highest clock the tuner gives a chip.",
+                default: Some("750"),
+                example: Some("725"),
+            },
+            EnvVar {
+                name: "MUJINA_S9_TUNE_STEP_MHZ",
+                summary: "One tuning step. The PLL makes 6.25 MHz steps up to 800 MHz.",
+                default: Some("12.5"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_TUNE_FILE",
+                summary: "File that keeps tuned clocks between runs. Put it on storage that survives a reboot to skip retuning.",
+                default: Some("not kept"),
+                example: Some("/tmp/mujina-clocks"),
+            },
+            EnvVar {
                 name: "MUJINA_S9_I2C",
                 summary: "I2C bus of the hashboards' voltage controllers.",
                 default: Some("/dev/i2c-0"),

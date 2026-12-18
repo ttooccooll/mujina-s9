@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 
 use super::fans::ThermalLimits;
+use super::tuner::TuneSettings;
 use crate::asic::bm1387::MidstateCount;
 use crate::asic::bm1387::thread::ChainSettings;
 use crate::types::Voltage;
@@ -23,6 +24,10 @@ pub struct S9Config {
     pub i2c_bus: PathBuf,
     /// Root of the sysfs GPIO tree.
     pub gpio_root: PathBuf,
+    /// Per-chip clock tuning, if on.
+    pub tune: Option<TuneSettings>,
+    /// Where tuned clocks are kept between runs.
+    pub tune_file: Option<PathBuf>,
 }
 
 impl Default for S9Config {
@@ -34,6 +39,8 @@ impl Default for S9Config {
             fan_percent: None,
             i2c_bus: PathBuf::from("/dev/i2c-0"),
             gpio_root: PathBuf::from("/sys/class/gpio"),
+            tune: None,
+            tune_file: None,
         }
     }
 }
@@ -132,6 +139,41 @@ impl S9Config {
             config.fan_percent = Some((p as u8).min(100));
         }
 
+        if let Some(v) = get("MUJINA_S9_TUNE")
+            && matches!(v.trim(), "1" | "true" | "yes")
+        {
+            let mut t = TuneSettings {
+                ticket_difficulty: config.chain.ticket_difficulty,
+                ..TuneSettings::default()
+            };
+            let mhz = |name: &str| -> Result<Option<u64>> {
+                Ok(match parse(name)? {
+                    Some(m) if (100.0..=1200.0).contains(&m) => Some((m * 1e6) as u64),
+                    Some(m) => bail!("{name}={m} is outside 100 to 1200"),
+                    None => None,
+                })
+            };
+            if let Some(hz) = mhz("MUJINA_S9_TUNE_MIN_MHZ")? {
+                t.min_hz = hz;
+            }
+            if let Some(hz) = mhz("MUJINA_S9_TUNE_MAX_MHZ")? {
+                t.max_hz = hz;
+            }
+            if let Some(step) = parse("MUJINA_S9_TUNE_STEP_MHZ")? {
+                if !(1.0..=100.0).contains(&step) {
+                    bail!("MUJINA_S9_TUNE_STEP_MHZ={step} is outside 1 to 100");
+                }
+                t.step_hz = (step * 1e6) as u64;
+            }
+            if t.min_hz > t.max_hz {
+                bail!("MUJINA_S9_TUNE_MIN_MHZ is above MUJINA_S9_TUNE_MAX_MHZ");
+            }
+            config.tune = Some(t);
+        }
+        if let Some(path) = get("MUJINA_S9_TUNE_FILE") {
+            config.tune_file = Some(path.into());
+        }
+
         if let Some(path) = get("MUJINA_S9_I2C") {
             config.i2c_bus = path.into();
         }
@@ -197,6 +239,25 @@ mod tests {
         assert_eq!(c.limits.target, 75.0);
         assert_eq!(c.fan_percent, Some(60));
         assert!(c.chain.accept_fewer_chips);
+    }
+
+    #[test]
+    fn tuning_is_off_unless_asked() {
+        assert_eq!(config(&[]).unwrap().tune, None);
+        let c = config(&[
+            ("MUJINA_S9_TUNE", "1"),
+            ("MUJINA_S9_TICKET_DIFF", "16"),
+            ("MUJINA_S9_TUNE_MAX_MHZ", "725"),
+            ("MUJINA_S9_TUNE_STEP_MHZ", "6.25"),
+            ("MUJINA_S9_TUNE_FILE", "/tmp/clocks"),
+        ])
+        .unwrap();
+        let t = c.tune.unwrap();
+        assert_eq!(t.max_hz, 725_000_000);
+        assert_eq!(t.step_hz, 6_250_000);
+        assert_eq!(t.ticket_difficulty, 16);
+        assert_eq!(c.tune_file, Some(PathBuf::from("/tmp/clocks")));
+        assert!(config(&[("MUJINA_S9_TUNE", "1"), ("MUJINA_S9_TUNE_MIN_MHZ", "800")]).is_err());
     }
 
     #[test]

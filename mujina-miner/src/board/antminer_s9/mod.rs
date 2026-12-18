@@ -15,6 +15,7 @@
 
 pub mod config;
 pub mod fans;
+pub mod tuner;
 
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
@@ -28,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::config::S9Config;
 use self::fans::{Decision, FanControl, FanPid, Reading};
+use self::tuner::{ChainTuner, SavedClocks};
 use super::{BackplaneConnector, BoardInfo, VirtualBoardDescriptor};
 use crate::api_client::types::{
     BoardTelemetry, Fan, PowerMeasurement, TemperatureSensor, ThreadTelemetry,
@@ -35,7 +37,7 @@ use crate::api_client::types::{
 use crate::asic::bm13xx::peripherals::{BoardPeripherals, ResetLine};
 use crate::asic::bm1387::fpga::{ChainWindows, FpgaChain, Mmio};
 use crate::asic::bm1387::sensor::BoardTemperature;
-use crate::asic::bm1387::thread::Bm1387Thread;
+use crate::asic::bm1387::thread::{Bm1387Thread, ChainControl, ChipStats};
 use crate::asic::hash_thread::{HashThread, HashThreadStatus};
 use crate::peripheral::s9_pic::{PicRegulator, PicTiming, S9Pic, SharedI2c, SharedPic};
 
@@ -92,6 +94,8 @@ pub struct S9Timing {
     /// After start, the fan loop keeps at least 60 % this long, so a cold
     /// start does not overshoot.
     pub warm_up: Duration,
+    /// How often the tuner looks at the chips' counts.
+    pub tune_interval: Duration,
 }
 
 impl Default for S9Timing {
@@ -101,6 +105,7 @@ impl Default for S9Timing {
             tick: Duration::from_secs(1),
             fan_spin_up: Duration::from_secs(20),
             warm_up: Duration::from_secs(120),
+            tune_interval: Duration::from_secs(30),
         }
     }
 }
@@ -201,6 +206,20 @@ pub async fn create_board<M: Mmio + 'static>(
     parts: S9Parts<M>,
     timing: S9Timing,
 ) -> Result<BackplaneConnector> {
+    let saved = match (&config.tune, &config.tune_file) {
+        (Some(_), Some(path)) if path.exists() => match tuner::load_clocks(path) {
+            Ok(saved) => {
+                info!(file = %path.display(), chains = saved.len(), "Starting from saved clocks");
+                saved
+            }
+            Err(e) => {
+                warn!(error = format!("{e:#}"), "Ignoring saved clocks");
+                SavedClocks::new()
+            }
+        },
+        _ => SavedClocks::new(),
+    };
+
     let (thread_shutdown_tx, thread_shutdown_rx) = watch::channel(());
     let mut threads: Vec<Box<dyn HashThread>> = Vec::new();
     let mut chains = Vec::new();
@@ -227,9 +246,13 @@ pub async fn create_board<M: Mmio + 'static>(
         };
         let fpga = FpgaChain::new(part.windows, config.chain.midstates);
         let name = format!("S9 chain {}", part.index);
+        let mut settings = config.chain.clone();
+        if let Some(clocks) = saved.get(&part.index) {
+            settings.chip_frequency_hz = clocks.clone();
+        }
         let thread = Bm1387Thread::new(
             name.clone(),
-            config.chain.clone(),
+            settings,
             fpga,
             peripherals,
             thread_shutdown_rx.clone(),
@@ -240,6 +263,10 @@ pub async fn create_board<M: Mmio + 'static>(
             pic,
             temperature: thread.temperature(),
             status: thread.status_handle(),
+            control: thread.control(),
+            chip_stats: thread.chip_stats(),
+            tuner: None,
+            last_tuned: None,
             last: None,
             heartbeat_misses: 0,
         });
@@ -269,6 +296,7 @@ pub async fn create_board<M: Mmio + 'static>(
         started: Instant::now(),
         last_regulated: None,
         commanded_percent: None,
+        last_tune: None,
     };
     let handle: JoinHandle<()> = tokio::spawn(monitor.run(telemetry_tx, cancel.clone()));
 
@@ -294,6 +322,10 @@ struct ChainWatch {
     pic: SharedPic,
     temperature: watch::Receiver<Option<BoardTemperature>>,
     status: Arc<RwLock<HashThreadStatus>>,
+    control: ChainControl,
+    chip_stats: ChipStats,
+    tuner: Option<ChainTuner>,
+    last_tuned: Option<Instant>,
     /// The last good reading and when it came.
     last: Option<(Instant, BoardTemperature)>,
     heartbeat_misses: u32,
@@ -325,6 +357,7 @@ struct Monitor {
     started: Instant,
     last_regulated: Option<Instant>,
     commanded_percent: Option<u8>,
+    last_tune: Option<Instant>,
 }
 
 impl Monitor {
@@ -407,19 +440,95 @@ impl Monitor {
             }
         }
 
+        // Step-ups wait while the fans are near their limit or the
+        // hottest chip nears the hot mark: more clock means more heat.
+        let cool = matches!(hottest, Reading::Celsius(t) if t < self.config.limits.hot - 5.0)
+            && self.commanded_percent.is_some_and(|p| p < 90);
+        self.tune(now, cool).await;
+
         let telemetry = self.telemetry(&readings, rpm).await;
         if now - *last_log >= Duration::from_secs(30) {
             *last_log = now;
+            let mean_mhz: Vec<u64> = self
+                .chains
+                .iter()
+                .map(|c| {
+                    let clocks = c.control.clocks();
+                    clocks.iter().sum::<u64>() / clocks.len().max(1) as u64 / 1_000_000
+                })
+                .collect();
             info!(
                 board = %self.name,
                 hottest = ?hottest,
                 fan_percent = ?self.commanded_percent,
                 fan_rpm = ?rpm,
+                mean_mhz = ?mean_mhz,
                 "Board status"
             );
         }
         let _ = telemetry_tx.send(telemetry);
         None
+    }
+
+    /// Lets each chain's tuner judge its chips and applies what it asks.
+    async fn tune(&mut self, now: Instant, allow_up: bool) {
+        let Some(settings) = self.config.tune.clone() else {
+            return;
+        };
+        if self
+            .last_tune
+            .is_some_and(|at| now - at < self.timing.tune_interval)
+        {
+            return;
+        }
+        self.last_tune = Some(now);
+
+        let mut changed = false;
+        for chain in &mut self.chains {
+            let clocks = chain.control.clocks();
+            if clocks.is_empty() {
+                continue;
+            }
+            let counts = chain.chip_stats.read().unwrap().clone();
+            let Some(tuner) = chain.tuner.as_mut() else {
+                chain.tuner = Some(ChainTuner::new(settings.clone(), &clocks, &counts));
+                chain.last_tuned = Some(now);
+                continue;
+            };
+            let dt = chain.last_tuned.map_or(Duration::ZERO, |at| now - at);
+            chain.last_tuned = Some(now);
+            let Some(wanted) = tuner.update(&counts, dt, allow_up) else {
+                continue;
+            };
+            match chain.control.set_clocks(wanted).await {
+                Ok(actual) => {
+                    tuner.applied(&actual);
+                    changed = true;
+                    let mean = actual.iter().sum::<u64>() / actual.len().max(1) as u64;
+                    let min = actual.iter().min().copied().unwrap_or(0);
+                    let max = actual.iter().max().copied().unwrap_or(0);
+                    info!(
+                        chain = chain.index,
+                        mean_mhz = mean / 1_000_000,
+                        min_mhz = min / 1_000_000,
+                        max_mhz = max / 1_000_000,
+                        "Clocks tuned"
+                    );
+                }
+                Err(e) => warn!(chain = chain.index, error = %e, "Could not set tuned clocks"),
+            }
+        }
+
+        if changed && let Some(path) = &self.config.tune_file {
+            let saved: SavedClocks = self
+                .chains
+                .iter()
+                .filter_map(|c| c.tuner.as_ref().map(|t| (c.index, t.clocks())))
+                .collect();
+            if let Err(e) = tuner::save_clocks(path, &saved) {
+                warn!(error = format!("{e:#}"), "Could not save tuned clocks");
+            }
+        }
     }
 
     async fn heartbeats(&mut self) {
@@ -611,13 +720,18 @@ mod tests {
             tick: Duration::from_millis(20),
             fan_spin_up: Duration::from_millis(100),
             warm_up: Duration::ZERO,
+            tune_interval: Duration::from_millis(50),
         }
     }
 
     /// Chain 6 has 62 chips and the sensor, chain 7 three chips and none,
     /// chain 8 a voltage controller with firmware the driver does not know.
     async fn rig() -> Rig {
-        let config = S9Config {
+        rig_with(|_| {}).await
+    }
+
+    async fn rig_with(adjust: impl FnOnce(&mut S9Config)) -> Rig {
+        let mut config = S9Config {
             chain: ChainSettings {
                 accept_fewer_chips: true,
                 power_delay: Duration::from_millis(1),
@@ -629,6 +743,7 @@ mod tests {
             },
             ..S9Config::default()
         };
+        adjust(&mut config);
 
         let mut bus = FakePicBus::new();
         let pics = vec![
@@ -739,6 +854,48 @@ mod tests {
             assert_eq!(p.flash_writes, 0);
         }
         assert_eq!(rig.fans.percent(), EXIT_PERCENT);
+    }
+
+    #[tokio::test]
+    async fn tunes_clean_chips_up_and_saves_their_clocks() {
+        let dir = std::env::temp_dir().join(format!("s9-tune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("clocks");
+        let file_for_config = file.clone();
+        let mut rig = rig_with(move |c| {
+            // The simulator's hashes have four leading zero bits.
+            let mut t = [0xff; 32];
+            t[0] = 0x0f;
+            c.chain.nonce_check_target = Some(crate::types::Target::from_be_bytes(t));
+            c.tune = Some(tuner::TuneSettings {
+                min_hz: 600_000_000,
+                max_hz: 700_000_000,
+                // The simulator returns far more nonces than real chips,
+                // so a tiny sample is plenty.
+                min_expected: 0.01,
+                ..tuner::TuneSettings::default()
+            });
+            c.tune_file = Some(file_for_config);
+        })
+        .await;
+        // Cool enough for step-ups: 71 C, fans well under 90 %.
+        wait_for("the fans to slow", || rig.fans.percent() < 60).await;
+
+        wait_for("the clock file", || {
+            tuner::load_clocks(&file).is_ok_and(|saved| {
+                saved
+                    .get(&7)
+                    .is_some_and(|c| c.iter().all(|&hz| hz == 700_000_000))
+            })
+        })
+        .await;
+        let saved = tuner::load_clocks(&file).unwrap();
+        assert_eq!(saved[&6].len(), 62);
+        assert!(saved[&6].iter().all(|&hz| hz > 650_000_000));
+        assert!(!saved.contains_key(&8));
+
+        rig.connector.shutdown.take().unwrap().await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
