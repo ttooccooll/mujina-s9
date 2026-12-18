@@ -147,10 +147,12 @@ Each chain comes up the way Braiins OS brings it up:
 3. Count the chips and give each an address, in chain order.
 4. Set the PLL, then move chips and FPGA from 115740 baud to 1.5625 Mbaud.
 
-The FPGA's UART runs from a 12.5 MHz clock on the s9-io 1.0.2 core that
-Braiins OS 21.04 loads, so its divisor is 107 at 115740 baud and 7 at
-1.5625 Mbaud. Older Braiins OS sources give a slower clock; with those
-divisors the core talks at twice the chips' speed and no chip answers.
+The s9-io 1.0.2 core that Braiins OS 21.04 loads runs at 100 MHz, not
+the 50 MHz older Braiins OS sources give. Its UART divides that by 8, so
+the divisor is 107 at 115740 baud and 7 at 1.5625 Mbaud, and `WORK_TIME`
+counts at 100 MHz. With the 50 MHz divisors the core talks at twice the
+chips' speed and no chip answers; both figures were checked against the
+registers bosminer set on a running S9.
 5. Set the ticket mask, then send one job per core to open the cores.
 6. Drop to the mining voltage.
 

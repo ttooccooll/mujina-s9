@@ -30,14 +30,16 @@ use thiserror::Error;
 use super::command::Command;
 use super::work::{MidstateCount, Work};
 
-/// Clock the core counts work time in.
-pub const F_CLK_HZ: u32 = 50_000_000;
+/// Clock the core counts work time in. Older Braiins OS sources give
+/// 50 MHz, but s9-io 1.0.2, the core Braiins OS 21.04 loads, runs at
+/// 100 MHz: on a real S9 at 483 MHz its bosminer wrote `WORK_TIME`
+/// 380,000 to 391,000, twice the 50 MHz figure.
+pub const F_CLK_HZ: u32 = 100_000_000;
 
-/// Clock the core's UART divides down to the baud rate: `baud = 12.5 MHz /
-/// (div + 1)`. Older Braiins OS sources describe the UART as 50 MHz / 16,
-/// but s9-io 1.0.2, the core Braiins OS 21.04 loads, runs it twice as fast:
-/// its bosminer sets divisor 0x6b for 115740 baud and 0x07 for 1.5625 Mbaud.
-pub const UART_CLK_HZ: u32 = 12_500_000;
+/// Clock the core's UART divides down to the baud rate: `baud = F_CLK / 8 /
+/// (div + 1)`. bosminer on s9-io 1.0.2 sets divisor 0x6b for 115740 baud
+/// and 0x07 for 1.5625 Mbaud.
+pub const UART_CLK_HZ: u32 = F_CLK_HZ / 8;
 
 /// Word-level access to one register window.
 ///
@@ -785,7 +787,7 @@ pub mod fake {
             }
             let period = self
                 .job_period
-                .unwrap_or(Duration::from_nanos(self.work_time as u64 * 20));
+                .unwrap_or(Duration::from_nanos(self.work_time as u64 * 10));
             while !self.queue.is_empty() {
                 if !period.is_zero() {
                     if self.last_job.elapsed() < period {
@@ -1031,9 +1033,13 @@ mod tests {
 
     #[test]
     fn work_time_matches_braiins() {
-        // Braiins OS's own test value for one midstate at 650 MHz.
-        assert_eq!(work_time_ticks(MidstateCount::One, 650_000_000), 36296);
-        assert_eq!(work_time_ticks(MidstateCount::Four, 650_000_000), 145_187);
+        // Twice Braiins OS's old 50 MHz test value (36296 for one
+        // midstate at 650 MHz), as the core now counts at 100 MHz.
+        assert_eq!(work_time_ticks(MidstateCount::One, 650_000_000), 72_593);
+        assert_eq!(work_time_ticks(MidstateCount::Four, 650_000_000), 290_374);
+        // What bosminer wrote for chain 6 of a real S9 at 483.2 MHz.
+        let ticks = work_time_ticks(MidstateCount::Four, 483_218_856);
+        assert!((380_000..=391_000).contains(&ticks), "{ticks}");
     }
 
     #[test]
