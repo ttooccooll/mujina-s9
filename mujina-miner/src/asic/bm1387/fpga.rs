@@ -690,6 +690,12 @@ pub mod fake {
         /// Time between jobs in place of `WORK_TIME`, to run tests faster
         /// than real chips.
         pub job_period: Option<Duration>,
+        /// Release command frames one per `WORK_TIME` period, as the real
+        /// core does, instead of at once. A frame goes out at the baud
+        /// the core has when its turn comes.
+        pub pace_commands: bool,
+        cmd_queue: VecDeque<Vec<u8>>,
+        last_cmd: Instant,
         cmd_tx: Vec<u8>,
         cmd_rx: VecDeque<u32>,
         work_tx: Vec<u32>,
@@ -734,15 +740,37 @@ pub mod fake {
                 if self.cmd_tx.len() < padded {
                     return;
                 }
-                let mut frame: Vec<u8> = self.cmd_tx.drain(..padded).take(payload_len).collect();
-                if !self.link_matches() {
-                    self.garbled_frames += 1;
-                    continue;
+                let frame: Vec<u8> = self.cmd_tx.drain(..padded).take(payload_len).collect();
+                if self.pace_commands {
+                    if self.cmd_queue.is_empty() {
+                        self.last_cmd = Instant::now();
+                    }
+                    self.cmd_queue.push_back(frame);
+                    self.run_due_cmds();
+                } else {
+                    self.send_cmd(frame);
                 }
-                frame.push(crc5(&frame));
-                self.sim.link_baud = Some(UART_CLK_HZ / (self.baud + 1));
-                self.sim.receive(&frame);
-                self.route_responses();
+            }
+        }
+
+        fn send_cmd(&mut self, mut frame: Vec<u8>) {
+            if !self.link_matches() {
+                self.garbled_frames += 1;
+                return;
+            }
+            frame.push(crc5(&frame));
+            self.sim.link_baud = Some(UART_CLK_HZ / (self.baud + 1));
+            self.sim.receive(&frame);
+            self.route_responses();
+        }
+
+        /// Sends the command frames whose `WORK_TIME` slot has come.
+        fn run_due_cmds(&mut self) {
+            let period = Duration::from_nanos(self.work_time.max(1) as u64 * 10);
+            while !self.cmd_queue.is_empty() && self.last_cmd.elapsed() >= period {
+                self.last_cmd += period;
+                let frame = self.cmd_queue.pop_front().unwrap();
+                self.send_cmd(frame);
             }
         }
 
@@ -870,6 +898,9 @@ pub mod fake {
                     jobs_dropped: 0,
                     garbled_frames: 0,
                     job_period: None,
+                    pace_commands: false,
+                    cmd_queue: VecDeque::new(),
+                    last_cmd: Instant::now(),
                     cmd_tx: Vec::new(),
                     cmd_rx: VecDeque::new(),
                     work_tx: Vec::new(),
@@ -910,6 +941,7 @@ pub mod fake {
         fn read32(&mut self, offset: usize) -> u32 {
             let mut s = self.state.lock().unwrap();
             s.run_due_jobs();
+            s.run_due_cmds();
             match (self.kind, offset) {
                 (Window::Common, regs::common::VERSION) => s.version,
                 (Window::Common, regs::common::BUILD_ID) => s.build_id,
@@ -919,7 +951,10 @@ pub mod fake {
                 (Window::Common, regs::common::ERR_COUNTER) => s.err_counter,
                 (Window::Cmd, regs::cmd::RX_FIFO) => s.cmd_rx.pop_front().unwrap_or(0),
                 (Window::Cmd, regs::cmd::STAT) => {
-                    let mut stat = regs::cmd::STAT_TX_EMPTY;
+                    let mut stat = 0;
+                    if s.cmd_queue.is_empty() {
+                        stat |= regs::cmd::STAT_TX_EMPTY;
+                    }
                     if s.cmd_rx.is_empty() {
                         stat |= regs::cmd::STAT_RX_EMPTY;
                     }

@@ -337,6 +337,10 @@ const SENSOR_PROBE_TRIES: u32 = 3;
 /// After [`SENSOR_PROBE_TRIES`], probe once every this many intervals.
 const SENSOR_RETRY_EVERY: u32 = 6;
 
+/// Longest wait for queued command frames to go out. At one frame per
+/// 4 ms job period, the slowest the S9 runs, 64 frames take 256 ms.
+const COMMAND_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Tries at bringing a chain up, each from a power cycle, before giving up.
 const BRING_UP_TRIES: u32 = 3;
 
@@ -617,8 +621,11 @@ impl<M: Mmio> Actor<M> {
         info!(chain = %self.name, fpga = %version, "FPGA core ready");
         let (div, _) = fpga::baud_divisor(MiscControl::baud_rate(MiscControl::RESET_BAUD_DIVISOR));
         self.fpga.set_baud_divisor(div);
-        self.fpga
-            .set_work_time(fpga::work_time_ticks(s.midstates, s.frequency_hz));
+        // The core sends a command frame only on its WORK_TIME pulse, so
+        // with the mining value 63 set-address frames take 63 job periods
+        // to leave. Keep the pulse fast, as bosminer does, until the clock
+        // is set.
+        self.fpga.set_work_time(1);
 
         // Stock bosminer waits about four seconds after the reset before
         // it counts the chips. One second is not always enough.
@@ -643,6 +650,7 @@ impl<M: Mmio> Actor<M> {
                 *clock = hz;
             }
             self.apply_clocks(&clocks)?;
+            self.drain_commands().await?;
             time::sleep(self.pll_settle()).await;
         }
         self.check_chips("after setting the clock").await?;
@@ -717,6 +725,7 @@ impl<M: Mmio> Actor<M> {
             self.fpga
                 .send_command(&Command::SetAddress(ChipAddress::from_index(i)))?;
         }
+        self.drain_commands().await?;
         info!(chain = %self.name, chips, "Chips addressed");
         Ok(())
     }
@@ -737,6 +746,22 @@ impl<M: Mmio> Actor<M> {
         Ok(replies)
     }
 
+    /// Waits until every queued command frame has left the wire.
+    async fn drain_commands(&mut self) -> Result<()> {
+        let deadline = Instant::now() + COMMAND_DRAIN_TIMEOUT;
+        while !self.fpga.commands_sent() {
+            if Instant::now() >= deadline {
+                bail!("command frames still queued after {COMMAND_DRAIN_TIMEOUT:?}");
+            }
+            time::sleep(Duration::from_millis(1)).await;
+        }
+        // An empty FIFO only says the last word left the FIFO, not that
+        // its bytes have left the wire. Nine bytes at 115,740 baud take
+        // under a millisecond.
+        time::sleep(Duration::from_millis(2)).await;
+        Ok(())
+    }
+
     /// Broadcast read of every chip's address register: fails unless all
     /// the chips found by `enumerate` still answer.
     async fn check_chips(&mut self, stage: &str) -> Result<()> {
@@ -744,6 +769,7 @@ impl<M: Mmio> Actor<M> {
             destination: Destination::All,
             register: CHIP_ADDRESS,
         })?;
+        self.drain_commands().await?;
         let answered = self.collect_replies().await?.len();
         if answered < self.chips {
             bail!("{answered} of {} chips answer {stage}", self.chips);
@@ -763,6 +789,7 @@ impl<M: Mmio> Actor<M> {
         let mut step = hz.min(PLL_RAMP_START_HZ);
         loop {
             self.set_pll(step, step == hz)?;
+            self.drain_commands().await?;
             time::sleep(self.pll_settle()).await;
             if step == hz {
                 return Ok(());
@@ -884,14 +911,10 @@ impl<M: Mmio> Actor<M> {
             register: MISC_CONTROL,
             value: misc.to_register(),
         })?;
-        let deadline = Instant::now() + self.settings.reply_timeout;
-        while !self.fpga.commands_sent() && Instant::now() < deadline {
-            time::sleep(Duration::from_millis(1)).await;
-        }
-        // An empty FIFO only says the last word left the FIFO, not that
-        // its bytes have left the wire. Nine bytes at 115,740 baud take
-        // under a millisecond.
-        time::sleep(Duration::from_millis(2)).await;
+        // Switching the core's divisor with frames still queued would send
+        // them, the link change among them, at a speed the chips are not
+        // listening at yet.
+        self.drain_commands().await?;
         let actual = MiscControl::baud_rate(misc.baud_divisor);
         let (div, _) = fpga::baud_divisor(actual);
         self.fpga.set_baud_divisor(div);
@@ -1403,6 +1426,33 @@ mod tests {
         for pair in plls.windows(2) {
             assert!(pair[1].1 > pair[0].1);
             assert!(pair[1].1 - pair[0].1 <= PLL_RAMP_STEP_HZ + 1_000_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_low_clock_still_gets_every_command_out_before_the_link_changes() {
+        // On a live S9 the core sends one command frame per WORK_TIME
+        // pulse. Below about 595 MHz the 63 set-address frames took longer
+        // than the 200 ms bring-up then waited, the core changed speed with
+        // frames still queued, and no chip answered.
+        let settings = ChainSettings {
+            frequency_hz: 483_000_000,
+            ..settings(63)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(63, settings);
+        {
+            let mut s = fake.state();
+            s.pace_commands = true;
+            s.work_time = fpga::work_time_ticks(MidstateCount::Four, 483_000_000);
+        }
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+
+        let s = fake.state();
+        assert_eq!(s.garbled_frames, 0);
+        for i in [0, 62] {
+            let misc = MiscControl::from_register(s.sim.register(i, MISC_CONTROL).unwrap());
+            assert_eq!(MiscControl::baud_rate(misc.baud_divisor), 1_562_500);
         }
     }
 

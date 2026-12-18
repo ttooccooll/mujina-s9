@@ -189,6 +189,17 @@ their 25 MHz oscillator, not the PLL, so changing it first at the reset
 clock is safe, and stock bosminer also starts its chips at a low clock
 (336 MHz) and raises it later.
 
+The core sends a command frame only on its `WORK_TIME` pulse, the same
+pulse that times jobs. With the mining value set before the chips were
+counted, the 63 set-address frames needed 63 job periods to leave: 183
+ms at 650 MHz but 246 ms at 483 MHz. Bring-up waited at most 200 ms
+before switching the core's link speed, so below about 595 MHz the last
+frames, and the link change itself, went out at a speed the chips were
+not yet listening at, and no chip answered. Like bosminer, the driver
+now keeps `WORK_TIME` at its smallest until the clock is set, and waits,
+with no short limit, for every queued frame to leave before it changes
+the link speed, writes a clock step or counts replies.
+
 The s9-io 1.0.2 core that Braiins OS 21.04 loads runs at 100 MHz, not
 the 50 MHz older Braiins OS sources give. Its UART divides that by 8, so
 the divisor is 107 at 115740 baud and 7 at 1.5625 Mbaud, and `WORK_TIME`
