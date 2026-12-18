@@ -35,6 +35,9 @@ starting point:
 - **[EmberOne00](https://github.com/256foundation/emberone00-pcb)**
   (twelve BM1362 ASICs): a sister project from the 256 Foundation. An
   open-source hashboard designed to be driven by open firmware.
+- **[Antminer S9](mujina-miner/src/board/antminer_s9.md)** (three
+  boards of 63 BM1387 ASICs): runs on the S9's own control board under
+  Braiins OS, with per-chip clock tuning.
 
 **Near-term targets**
 
@@ -227,6 +230,8 @@ GitHub.
 - [BM13xx Chip Reference](mujina-miner/src/asic/bm13xx/REFERENCE.md):
   serial protocol, registers, and behavior of the BM13xx mining-chip
   family
+- [BM1387 Chip Reference](mujina-miner/src/asic/bm1387/REFERENCE.md):
+  the S9's chip, its registers and the FPGA that drives it
 - [Bitaxe-Raw Control Protocol](mujina-miner/src/mgmt_protocol/bitaxe_raw/PROTOCOL.md):
   management protocol for Bitaxe board peripherals
 
@@ -234,6 +239,8 @@ GitHub.
 
 - [Bitaxe Gamma Board Guide](mujina-miner/src/board/bitaxe_gamma.md):
   board hardware, firmware flashing, and Mujina integration
+- [Antminer S9 Guide](mujina-miner/src/board/antminer_s9.md): building,
+  trying it on a miner, settings, and how the board code works
 
 ### Contributor reference
 

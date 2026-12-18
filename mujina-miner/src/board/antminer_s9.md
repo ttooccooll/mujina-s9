@@ -1,0 +1,247 @@
+# Antminer S9 Board Support
+
+This document describes how mujina-miner runs an Antminer S9: what it
+needs on the machine, how to build and try it, the settings, and how the
+board code works.
+
+## Overview
+
+The S9 has a Xilinx Zynq-7010 control board and three hashboards, each a
+chain of 63 BM1387 chips. Mujina runs on the control board's ARM cores,
+in place of the stock miner. It talks to the hardware directly:
+
+- The FPGA half of the Zynq moves work to the chains and nonces back.
+  Each chain has four register blocks exposed through Linux UIO:
+  `chainN-common`, `chainN-cmd-rx`, `chainN-work-tx` and `chainN-work-rx`.
+- A PIC microcontroller on each hashboard sets the chain voltage. It sits
+  on `/dev/i2c-0` at address `0x50 + N - 1` and cuts power to its board
+  if it hears no heartbeat for about ten seconds.
+- GPIO lines report which connectors have a board (`897 + N - 1`) and
+  hold each chain in reset (`888 + N - 1`, low is reset).
+- The fans are a fifth UIO block, `fan-control`: four tachometers and
+  one PWM duty for all fans.
+- The chip temperature comes from a TMP451 (or compatible) sensor that
+  hangs off chip 61's I2C pins and is read through that chip.
+
+`N` is the connector number printed on the control board, 6, 7 and 8 on
+a stock S9.
+
+## Requirements
+
+**The S9 must run Braiins OS.** Mujina uses the FPGA design (GPLv3) that
+Braiins OS loads at boot, together with its kernel's UIO and I2C
+drivers. Bitmain's stock firmware loads a different FPGA design that
+this driver does not speak. Other S9 firmware built on Braiins OS may
+work, but has not been tried.
+
+Nothing has to be installed on the S9. The daemon is one static binary
+that runs from `/tmp`.
+
+## Building
+
+The S9's ARM cores need an `armv7-unknown-linux-musleabihf` build. The
+easiest way to cross-compile, including the C parts of the dependencies,
+is [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild):
+
+```bash
+rustup target add armv7-unknown-linux-musleabihf
+pip install ziglang
+cargo install --locked cargo-zigbuild
+just build-s9
+```
+
+The result is a static binary,
+`target/armv7-unknown-linux-musleabihf/release/mujina-minerd`, about
+11 MB. The S9 build leaves out the default `udev` and `tls` features: the
+S9 has no USB hashboards, and the API client only talks plain HTTP to the
+local daemon, so the binary needs no system libraries at all.
+
+## Trying It
+
+The scripts in `scripts/s9` run a trial without changing anything that
+survives a reboot. From a computer on the same network as the miner:
+
+```bash
+export MUJINA_POOL_URL=stratum+tcp://pool.example.com:3333
+export MUJINA_POOL_USER=you.s9
+scripts/s9/run-from-host.sh 192.168.1.50 10
+```
+
+This does three things over SSH:
+
+1. `check.sh` reads what the daemon needs (FPGA blocks, I2C bus, GPIO
+   lines, room in `/tmp`) and what the stock miner reports, so there is a
+   baseline. It only reads.
+2. The binary is copied to `/tmp`, which the trial checks is RAM.
+3. `trial.sh` stops the stock miner with its own init script, runs
+   mujina-minerd for the given number of minutes and starts the stock
+   miner again, however the run ends. A reboot also brings the stock
+   miner back.
+
+Every `MUJINA_*` variable set on the host is passed to the trial.
+
+To run it by hand on the miner instead:
+
+```bash
+/etc/init.d/bosminer stop
+MUJINA_S9=1 MUJINA_USB_DISABLE=1 MUJINA_POOL_URL=... /tmp/mujina-minerd
+```
+
+The daemon finds the S9 by its `fan-control` UIO block, so `MUJINA_S9=1`
+only forces it. `MUJINA_S9=0` turns the S9 board off.
+
+## Settings
+
+All settings are environment variables; `mujina-minerd --help` lists
+them with their defaults. The defaults are the stock S9's as Braiins OS
+runs it.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MUJINA_S9_CHAINS` | `6,7,8` | Connectors to use. Empty connectors are skipped. |
+| `MUJINA_S9_FREQ_MHZ` | `650` | Chip clock for every chip. |
+| `MUJINA_S9_VOLTAGE` | `8.8` | Chain voltage while mining, 7.95 to 9.43 V. |
+| `MUJINA_S9_OPEN_CORE_VOLTAGE` | `9.4` | Chain voltage while the cores are opened. |
+| `MUJINA_S9_MIDSTATES` | `4` | Midstates per job. 4 is AsicBoost, 1 turns it off. |
+| `MUJINA_S9_TICKET_DIFF` | `64` | Difficulty of the nonces the chips report. |
+| `MUJINA_S9_QUEUE_JOBS` | `8` | Jobs queued in the FPGA. |
+| `MUJINA_S9_ACCEPT_FEWER_CHIPS` | off | Mine on a board that answers with fewer than 63 chips. |
+| `MUJINA_S9_TARGET_TEMP` | `80` | Chip temperature the fans aim for, in °C. |
+| `MUJINA_S9_HOT_TEMP` | `95` | Fans at full speed from here. |
+| `MUJINA_S9_DANGEROUS_TEMP` | `105` | All chains off from here. |
+| `MUJINA_S9_FAN_PERCENT` | unset | Fixed fan duty instead of temperature control. |
+| `MUJINA_S9_FAN_MIN_PERCENT` | `10` | Lowest duty the fan loop may choose. |
+| `MUJINA_S9_MIN_FANS` | `1` | Fewer fans spinning than this turns all chains off. |
+| `MUJINA_S9_TUNE` | off | Tune each chip's clock, see below. |
+| `MUJINA_S9_TUNE_MIN_MHZ` | `500` | Lowest clock the tuner gives a chip. |
+| `MUJINA_S9_TUNE_MAX_MHZ` | `750` | Highest clock the tuner gives a chip. |
+| `MUJINA_S9_TUNE_STEP_MHZ` | `12.5` | One tuning step. |
+| `MUJINA_S9_TUNE_FILE` | unset | Keeps tuned clocks between runs. |
+| `MUJINA_S9_I2C` | `/dev/i2c-0` | I2C bus of the voltage controllers. |
+| `MUJINA_S9_GPIO_ROOT` | `/sys/class/gpio` | Root of the sysfs GPIO tree. |
+
+## How It Works
+
+The code is in three places:
+
+- `asic/bm1387`: the chip protocol, the job builder, the FPGA driver, the
+  temperature sensor and the hash thread that runs one chain. A software
+  model of a BM1387 chain (`sim.rs`) and of the FPGA (`fpga::fake`) let
+  the tests run the whole path without hardware.
+- `peripheral/s9_pic.rs`: the hashboard voltage controller, plus a fake
+  that behaves like the real firmware, quirks included.
+- `board/antminer_s9`: finds the boards, builds a hash thread per chain
+  and runs the monitor that owns fans, heartbeats, thermal safety and
+  tuning.
+
+### Bring-up
+
+Each chain comes up the way Braiins OS brings it up:
+
+1. Hold the chain in reset with its power off, then power it at 9.4 V.
+2. Start the FPGA block and release reset.
+3. Count the chips and give each an address, in chain order.
+4. Set the PLL, then move chips and FPGA from 115200 baud to 1.5625 Mbaud.
+5. Set the ticket mask, then send one job per core to open the cores.
+6. Drop to the mining voltage.
+
+The PIC is started first. The driver resets it, reads its factory data
+block (read only), jumps from its loader to its application and checks
+the application's version. A PIC with firmware it does not know is left
+alone and its chain stays off.
+
+### The monitor
+
+Once a second the monitor:
+
+- sends each PIC its heartbeat;
+- reads each chain's temperature, treating a sensor that stops answering
+  as a failure;
+- decides on the fans: shutdown if a chip is at the dangerous mark, the
+  fans stopped or a sensor failed; full speed if a chip is hot or the
+  temperature is not known yet; otherwise a PID loop toward the target,
+  with the same gains Braiins OS uses and a 60 % floor for the first two
+  minutes so a cold start does not overshoot;
+- lets the tuner judge the chips, if tuning is on;
+- publishes telemetry: fans, temperatures, chain voltages and hashrates.
+
+A shutdown stops the hash threads, which power their boards off, then
+switches every PIC off directly, and leaves the fans at full speed.
+Should the daemon die instead, the PICs stop hearing heartbeats and cut
+the power on their own within about ten seconds.
+
+### Tuning
+
+No two BM1387 chips are the same. One clock for a whole board has to suit
+its weakest chip, which leaves most of the others below what they can
+do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
+
+- A chip whose cores all work returns good nonces at a rate set by its
+  clock and the ticket difficulty, about a quarter of a nonce a second at
+  650 MHz and difficulty 64. Fewer than 85 % of that, or more than 2 % of
+  its nonces failing the ticket check, steps it down 12.5 MHz, and the
+  clock it failed at becomes its ceiling.
+- A clean chip, over 93 % of the expected rate with under 0.5 % errors,
+  steps up one step, up to its ceiling and `MUJINA_S9_TUNE_MAX_MHZ`.
+- A chip is judged only once it should have returned 400 nonces. At that
+  count one standard deviation is 5 %, so the 85 % floor is three
+  deviations down and a healthy chip is rarely stepped down by chance.
+- Chips are judged against their own chain. If the whole chain returns
+  less than half of what its clocks should give, the cause is upstream
+  (no work from the pool, a stalled link), not the chips, and nothing
+  moves.
+- After twelve clean judgements in a row at its ceiling, a chip may try
+  one step above it again, so one unlucky window or a hot afternoon does not
+  cap a chip for good.
+- Step-ups wait while the fans run at 90 % or more, or the hottest chip
+  is within 5 °C of the hot mark.
+
+The FPGA paces work for the fastest chip on the chain, as Braiins OS
+does, so no chip runs out of nonces; slower chips just get new work a
+little early.
+
+Each step is written only to the chips whose clock changes, and a clock
+shared by every chip goes out as one broadcast. Tuned clocks can be kept
+in `MUJINA_S9_TUNE_FILE` so a restart does not start over.
+
+## Design Notes
+
+These are the choices that are not obvious from the code alone.
+
+- **The PIC is never written.** The Bitmain and Braiins OS sources both
+  carry commands to erase and rewrite the PIC's program. This driver
+  has no erase or write command at all, reads the factory data block
+  only, and refuses firmware versions it does not know rather than
+  guessing.
+- **The heartbeat is the dead-man switch.** The monitor, not the hash
+  threads, sends heartbeats. If the monitor stalls, the PIC powers the
+  board down by itself.
+- **The PIC's parser is quirky, and the fake copies it.** The firmware
+  parses commands one byte per I2C transaction and drops a command if a
+  byte arrives while it is busy. The driver sends one byte per write with
+  retries, and the fake PIC in the tests rejects anything else, so the
+  tests fail if the driver ever batches bytes.
+- **Sensor reads never write to the sensor.** Temperature is read through
+  chip 61's I2C passthrough with the chain still mining; the driver only
+  reads registers, so a sensor configured by earlier firmware keeps its
+  setup.
+- **New blocks void the FPGA queue.** On a new block the thread flushes
+  queued work and bumps a generation counter, so nonces for old work are
+  dropped rather than submitted as stale shares, and they are not counted
+  against the chip that found them.
+- **A failed chain does not stop the others.** A board that does not
+  answer, or whose PIC does not start, is left off and logged; the other
+  boards mine.
+- **The whole board runs in tests.** The board tests run three simulated
+  chains, a fake PIC bus, a fake sensor and fake fans through bring-up,
+  mining, overheating, fan failure, tuning and shutdown.
+
+## References
+
+- Braiins OS open-source release (GPLv3): `bosminer-am1-s9` for the
+  bring-up, fan and PIC sequences and `zynq-io-am1-s9` for the FPGA
+  register map.
+- Bitmain `driver-btm-c5` from the S9 bmminer sources (GPLv3): PLL table
+  and voltage conversion.
+- [DCENT_OS](https://d-central.tech/dcent-os/): S9 firmware, useful for
+  comparing stock and tuned figures.
