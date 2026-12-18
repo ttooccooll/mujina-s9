@@ -295,7 +295,7 @@ impl Backplane {
                     Err(e) => {
                         error!(
                             board = descriptor.name,
-                            error = %e,
+                            error = format!("{e:#}"),
                             "Failed to create built-in board"
                         );
                         return Ok(());

@@ -143,9 +143,10 @@ fn linux_parts(config: &S9Config) -> Result<S9Parts<crate::asic::bm1387::fpga::u
     let gpio = SysfsGpio::new(&config.gpio_root);
     let mut chains = Vec::new();
     for &index in &config.chains {
+        let line = PLUG_GPIO_BASE + u32::from(index) - 1;
         let plug = gpio
-            .pin(PLUG_GPIO_BASE + u32::from(index) - 1)
-            .with_context(|| format!("plug pin of chain {index}"))?;
+            .pin(line)
+            .with_context(|| format!("plug pin of chain {index} (gpio {line})"))?;
         if plug.read_value()? != PinValue::High {
             info!(chain = index, "No hashboard plugged in");
             continue;
