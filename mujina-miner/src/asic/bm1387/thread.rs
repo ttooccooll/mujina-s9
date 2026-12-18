@@ -870,8 +870,9 @@ impl<M: Mmio> Actor<M> {
     async fn handle_nonce(&mut self, nonce: FpgaNonce) {
         let chip = NonceOrigin::of(nonce.nonce).chip_index;
         let found = match &self.slots[nonce.work_id as usize] {
-            Slot::OpenCore => return,
-            Slot::Empty => None,
+            // Late nonces for open-core work or for jobs voided by a new
+            // block say nothing about the chip, so they are not counted.
+            Slot::OpenCore | Slot::Empty => return,
             Slot::Job { work, task } => work
                 .header(nonce.midstate_index as usize, nonce.nonce)
                 .map(|header| (header, work.extranonce, task.clone())),
