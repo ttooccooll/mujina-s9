@@ -6,7 +6,10 @@
 #   ssh root@MINER 'MINUTES=10 sh -s' < scripts/s9/trial.sh
 #
 # Pool settings come from MUJINA_POOL_URL, MUJINA_POOL_USER and
-# MUJINA_POOL_PASS, and every MUJINA_S9_* setting is passed through.
+# MUJINA_POOL_PASS. Without them the trial mines to the first pool in
+# /etc/bosminer.toml, if it is a Stratum V1 pool, so the comparison with
+# the stock miner is on the same pool. Every MUJINA_S9_* setting is
+# passed through.
 #
 # Nothing is written to flash: the binary and the log stay in /tmp,
 # which this script checks is RAM. The stock miner is stopped with its
@@ -32,6 +35,32 @@ for s in bosminer bmminer cgminer; do
     if [ -x "/etc/init.d/$s" ]; then stock=$s; break; fi
 done
 [ -n "$stock" ] || die "no stock miner init script found"
+
+# The first value of key $1 in the first [[group.pool]] of bosminer.toml.
+pool_value() {
+    awk -v key="$1" -v q="'" '
+        /^\[\[group\.pool\]\]/ { inpool = 1; next }
+        /^\[/ { if (inpool) exit }
+        inpool && $1 == key {
+            sub(/^[^=]*=[ \t]*/, "")
+            gsub("^[\"" q "]|[\"" q "][ \t]*$", "")
+            print; exit
+        }' /etc/bosminer.toml 2>/dev/null
+}
+if [ -z "${MUJINA_POOL_URL:-}" ]; then
+    url=$(pool_value url)
+    case "$url" in
+        stratum+tcp://*|stratum://*)
+            export MUJINA_POOL_URL="$url"
+            export MUJINA_POOL_USER="$(pool_value user)"
+            pass=$(pool_value password)
+            [ -n "$pass" ] && export MUJINA_POOL_PASS="$pass"
+            echo "trial: mining to the stock miner's pool $url"
+            ;;
+        "") echo "trial: no pool given and none in bosminer.toml; mining to the dummy source" ;;
+        *) echo "trial: stock pool $url is not Stratum V1; set MUJINA_POOL_URL" ;;
+    esac
+fi
 
 restore() {
     echo "trial: starting $stock again"
