@@ -36,7 +36,7 @@ use crate::api_client::types::{
 };
 use crate::asic::bm13xx::peripherals::{BoardPeripherals, ResetLine};
 use crate::asic::bm1387::fpga::{ChainWindows, FpgaChain, Mmio};
-use crate::asic::bm1387::sensor::BoardTemperature;
+use crate::asic::bm1387::sensor::{BoardTemperature, SENSOR_CHIP_INDEX};
 use crate::asic::bm1387::thread::{Bm1387Thread, ChainControl, ChipStats};
 use crate::asic::hash_thread::{HashThread, HashThreadStatus};
 use crate::peripheral::s9_pic::{
@@ -443,7 +443,19 @@ impl Monitor {
             rpm.iter().filter(|&&r| r > 0).count()
         };
 
-        let decision = fans::decide(&self.config.limits, hottest, spinning);
+        // A board long enough to carry a sensor but without a reading may
+        // be the hottest one, so it holds the fans at full speed (the
+        // shutdown checks on the other boards still apply).
+        let unread =
+            self.chains.iter().zip(&readings).any(|(c, r)| {
+                *r == Reading::Unknown && c.control.clocks().len() > SENSOR_CHIP_INDEX
+            });
+        let decision = match fans::decide(&self.config.limits, hottest, spinning) {
+            Decision::Regulate { .. } if unread => {
+                Decision::FixedPercent(100, "a board's temperature is not known")
+            }
+            decision => decision,
+        };
         match decision {
             Decision::Shutdown(reason) => return Some(reason),
             Decision::FixedPercent(p, _) => {
@@ -471,7 +483,8 @@ impl Monitor {
 
         // Step-ups wait while the fans are near their limit or the
         // hottest chip nears the hot mark: more clock means more heat.
-        let cool = matches!(hottest, Reading::Celsius(t) if t < self.config.limits.hot - 5.0)
+        let cool = !unread
+            && matches!(hottest, Reading::Celsius(t) if t < self.config.limits.hot - 5.0)
             && self.commanded_percent.is_some_and(|p| p < 90);
         self.tune(now, cool).await;
 
@@ -764,6 +777,11 @@ mod tests {
     }
 
     async fn rig_with(adjust: impl FnOnce(&mut S9Config)) -> Rig {
+        rig_on([(6, 62), (7, 3), (8, 3)], adjust).await
+    }
+
+    /// A rig with these chip counts per chain; only chain 6 has a sensor.
+    async fn rig_on(layout: [(u8, usize); 3], adjust: impl FnOnce(&mut S9Config)) -> Rig {
         let mut config = S9Config {
             chain: ChainSettings {
                 accept_fewer_chips: true,
@@ -791,7 +809,7 @@ mod tests {
 
         let mut fpgas = Vec::new();
         let mut chains = Vec::new();
-        for (index, chips) in [(6u8, 62), (7, 3), (8, 3)] {
+        for (index, chips) in layout {
             let mut sim = SimChain::new(chips);
             sim.zero_bits = 4;
             sim.nonce_window = 0..256;
@@ -849,6 +867,23 @@ mod tests {
             .find(|t| t.name == format!("chain{chain}-chip"))
             .and_then(|t| t.temperature)
             .map(|t| t.as_degrees_c())
+    }
+
+    #[tokio::test]
+    async fn a_full_board_without_a_reading_keeps_the_fans_at_full_speed() {
+        // Chain 7 is long enough to carry a sensor but none answers.
+        let mut rig = rig_on([(6, 62), (7, 62), (8, 3)], |_| {}).await;
+        let telemetry = rig.connector.telemetry_rx.clone();
+        wait_for("a chip temperature", || {
+            chip_temperature(&telemetry.borrow(), 6) == Some(71.0)
+        })
+        .await;
+        // Chain 6 alone would let the fans slow, as in the test above.
+        time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.fans.percent(), 100);
+        assert!(rig.pics[0].lock().unwrap().powered());
+        assert!(rig.pics[1].lock().unwrap().powered());
+        rig.connector.shutdown.take().unwrap().await;
     }
 
     #[tokio::test]

@@ -173,7 +173,8 @@ Once a second the monitor:
   as a failure;
 - decides on the fans: shutdown if a chip is at the dangerous mark, the
   fans stopped or a sensor failed; full speed if a chip is hot or the
-  temperature is not known yet; otherwise a PID loop toward the target,
+  temperature is not known yet, including while any board long enough
+  to carry a sensor has no reading; otherwise a PID loop toward the target,
   with the same gains Braiins OS uses and a 60 % floor for the first two
   minutes so a cold start does not overshoot;
 - lets the tuner judge the chips, if tuning is on;
