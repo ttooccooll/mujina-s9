@@ -34,12 +34,29 @@ for v in $(env | sed -n 's/^\(MUJINA_[A-Z0-9_]*\)=.*/\1/p'); do
 done
 if [ "${DETACH:-0}" = 1 ]; then
     ssh "root@$MINER" 'cat > /tmp/mujina-trial.sh' <"$HERE/trial.sh"
-    # No terminal, so closing the connection sends no hangup, and nohup
-    # covers a shell that would.
-    ssh "root@$MINER" "$envs QUIET=1 nohup sh /tmp/mujina-trial.sh \
-        </dev/null >/tmp/mujina-trial.out 2>&1 & echo \$! >/tmp/mujina-trial.pid"
-    sleep 5
-    ssh "root@$MINER" 'cat /tmp/mujina-trial.out' | tee "trial-$MINER.txt"
+    # Braiins OS's busybox has no nohup or setsid, but it has
+    # start-stop-daemon, which puts the trial in the background in a
+    # session of its own. Without it, a background job with no terminal
+    # still outlives the connection, since nothing sends it a hangup.
+    run='exec sh /tmp/mujina-trial.sh </dev/null >/tmp/mujina-trial.out 2>&1'
+    ssh "root@$MINER" "rm -f /tmp/mujina-trial.out; export $envs QUIET=1;
+        if command -v start-stop-daemon >/dev/null; then
+            start-stop-daemon -S -b -m -p /tmp/mujina-trial.pid \
+                -x /bin/sh -- -c '$run'
+        else
+            sh -c '$run' & echo \$! >/tmp/mujina-trial.pid
+        fi"
+    # Wait for the trial to say it is running, or that it stopped.
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        sleep 5
+        ssh "root@$MINER" 'cat /tmp/mujina-trial.out 2>/dev/null' >"trial-$MINER.txt"
+        grep -q '^trial: running' "trial-$MINER.txt" && break
+    done
+    cat "trial-$MINER.txt"
+    if ! grep -q '^trial: running' "trial-$MINER.txt"; then
+        echo "detached trial did not start on $MINER" >&2
+        exit 1
+    fi
     echo "detached: trial runs for $MINUTES minutes on $MINER"
     exit 0
 fi
