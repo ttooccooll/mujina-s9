@@ -12,6 +12,11 @@
 //! release reset, enumerate, address the chips, set the PLL, switch the
 //! link to 1.5625 Mbaud, set the ticket mask, send one open-core job per
 //! core, then drop to the working voltage.
+//!
+//! The board's temperature sensor hangs off the I2C master of one chip,
+//! so the thread reads it, through that chip's registers, and publishes
+//! the result with [`Bm1387Thread::temperature`]. The job queue is kept
+//! fed while it waits for register replies.
 
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -25,10 +30,14 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use super::command::{ChipAddress, Command, Destination};
 use super::fpga::{self, FpgaChain, FpgaNonce, Mmio};
 use super::register::{
-    CHIP_ADDRESS, ChipAddressRegister, MISC_CONTROL, MiscControl, PLL_PARAMETER, Pll, TICKET_MASK,
-    TicketMask,
+    CHIP_ADDRESS, ChipAddressRegister, GENERAL_I2C_COMMAND, MISC_CONTROL, MiscControl,
+    PLL_PARAMETER, Pll, TICKET_MASK, TicketMask,
 };
 use super::response::NonceOrigin;
+use super::sensor::{
+    self, BoardTemperature, REG_DEVICE_ID, REG_MANUFACTURER_ID, SENSOR_ADDRESSES,
+    SENSOR_CHIP_INDEX, SensorKind,
+};
 use super::work::{MidstateCount, Work, WorkBuilder};
 use super::{CHIP_ID, CORES_PER_CHIP, nominal_chain_hashrate};
 use crate::asic::bm13xx::peripherals::BoardPeripherals;
@@ -71,6 +80,10 @@ pub struct ChainSettings {
     pub poll_interval: Duration,
     /// How often status goes to the scheduler.
     pub status_interval: Duration,
+    /// How often the board's sensor is read. The first read waits this
+    /// long after bring-up too, so the reply FIFO is past the open-core
+    /// burst.
+    pub temperature_interval: Duration,
 }
 
 impl Default for ChainSettings {
@@ -91,6 +104,7 @@ impl Default for ChainSettings {
             reply_timeout: Duration::from_millis(200),
             poll_interval: Duration::from_millis(2),
             status_interval: Duration::from_secs(5),
+            temperature_interval: Duration::from_secs(5),
         }
     }
 }
@@ -113,6 +127,7 @@ pub struct Bm1387Thread {
     capabilities: HashThreadCapabilities,
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
+    temperature: watch::Receiver<Option<BoardTemperature>>,
 }
 
 impl Bm1387Thread {
@@ -127,16 +142,15 @@ impl Bm1387Thread {
         let (event_tx, event_rx) = mpsc::channel(100);
         let status = Arc::new(RwLock::new(HashThreadStatus::default()));
         let chip_stats = ChipStats::default();
+        let (temperature_tx, temperature) = watch::channel(None);
 
-        let actor = Actor::new(
-            name.clone(),
-            settings,
-            fpga,
-            peripherals,
+        let outputs = Outputs {
             event_tx,
-            status.clone(),
-            chip_stats.clone(),
-        );
+            status: status.clone(),
+            chip_stats: chip_stats.clone(),
+            temperature_tx,
+        };
+        let actor = Actor::new(name.clone(), settings, fpga, peripherals, outputs);
         tokio::spawn(actor.run(command_rx, shutdown_rx));
 
         Self {
@@ -146,12 +160,19 @@ impl Bm1387Thread {
             capabilities: HashThreadCapabilities::default(),
             status,
             chip_stats,
+            temperature,
         }
     }
 
     /// Per-chip nonce counts, indexed by chip position on the chain.
     pub fn chip_stats(&self) -> ChipStats {
         self.chip_stats.clone()
+    }
+
+    /// The board's latest temperature reading. `None` until the sensor
+    /// has been read, and again whenever a read fails.
+    pub fn temperature(&self) -> watch::Receiver<Option<BoardTemperature>> {
+        self.temperature.clone()
     }
 
     async fn ask(&self, make: impl FnOnce(Reply) -> ThreadCommand) -> Result<Option<HashTask>> {
@@ -240,6 +261,19 @@ struct TaskInfo {
     share_tx: mpsc::Sender<Share>,
 }
 
+/// Where the thread is with the board's sensor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sensor {
+    /// Not found yet, after this many tries.
+    Unprobed { tries: u32 },
+    /// Found at a 7-bit address.
+    Found { address: u8, kind: SensorKind },
+    /// Given up on.
+    Absent,
+}
+
+const SENSOR_PROBE_TRIES: u32 = 3;
+
 struct Actor<M> {
     name: String,
     settings: ChainSettings,
@@ -248,6 +282,9 @@ struct Actor<M> {
     event_tx: mpsc::Sender<HashThreadEvent>,
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
+    temperature_tx: watch::Sender<Option<BoardTemperature>>,
+    sensor: Sensor,
+    up_since: Option<Instant>,
 
     chips: usize,
     initialized: bool,
@@ -266,16 +303,28 @@ struct Actor<M> {
     estimator: HashrateEstimator,
 }
 
+/// Where the actor reports to.
+struct Outputs {
+    event_tx: mpsc::Sender<HashThreadEvent>,
+    status: Arc<RwLock<HashThreadStatus>>,
+    chip_stats: ChipStats,
+    temperature_tx: watch::Sender<Option<BoardTemperature>>,
+}
+
 impl<M: Mmio> Actor<M> {
     fn new(
         name: String,
         settings: ChainSettings,
         fpga: FpgaChain<M>,
         peripherals: BoardPeripherals,
-        event_tx: mpsc::Sender<HashThreadEvent>,
-        status: Arc<RwLock<HashThreadStatus>>,
-        chip_stats: ChipStats,
+        outputs: Outputs,
     ) -> Self {
+        let Outputs {
+            event_tx,
+            status,
+            chip_stats,
+            temperature_tx,
+        } = outputs;
         let ticket_target = settings
             .nonce_check_target
             .unwrap_or_else(|| Difficulty::from(settings.ticket_difficulty as u64).to_target());
@@ -287,6 +336,9 @@ impl<M: Mmio> Actor<M> {
             event_tx,
             status,
             chip_stats,
+            temperature_tx,
+            sensor: Sensor::Unprobed { tries: 0 },
+            up_since: None,
             chips: 0,
             initialized: false,
             ticket_target,
@@ -317,6 +369,8 @@ impl<M: Mmio> Actor<M> {
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut status_tick = time::interval(self.settings.status_interval);
         status_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut temperature_tick = time::interval(self.settings.temperature_interval);
+        temperature_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
             tokio::select! {
@@ -345,6 +399,8 @@ impl<M: Mmio> Actor<M> {
                 _ = poll.tick(), if self.initialized => self.poll().await,
 
                 _ = status_tick.tick(), if self.initialized => self.report_status().await,
+
+                _ = temperature_tick.tick(), if self.initialized => self.update_temperature().await,
             }
         }
 
@@ -369,6 +425,7 @@ impl<M: Mmio> Actor<M> {
         if !self.initialized {
             self.bring_up().await?;
             self.initialized = true;
+            self.up_since = Some(Instant::now());
         }
 
         let builder = WorkBuilder::new(&task, self.settings.midstates)?;
@@ -709,6 +766,177 @@ impl<M: Mmio> Actor<M> {
         }
     }
 
+    /// Reads the board's sensor, finding it first if need be.
+    async fn update_temperature(&mut self) {
+        let settled = self
+            .up_since
+            .is_some_and(|t| t.elapsed() >= self.settings.temperature_interval);
+        if !settled {
+            return;
+        }
+        let reading = match self.sensor {
+            Sensor::Absent => return,
+            Sensor::Unprobed { tries } => {
+                match self.probe_sensor().await {
+                    Ok((address, kind)) => {
+                        info!(chain = %self.name, ?kind, address, "Temperature sensor found");
+                        self.sensor = Sensor::Found { address, kind };
+                    }
+                    Err(e) if tries + 1 >= SENSOR_PROBE_TRIES => {
+                        warn!(chain = %self.name, error = %e, "No temperature sensor, giving up");
+                        self.sensor = Sensor::Absent;
+                    }
+                    Err(e) => {
+                        debug!(chain = %self.name, error = %e, "Temperature sensor probe failed");
+                        self.sensor = Sensor::Unprobed { tries: tries + 1 };
+                    }
+                }
+                return;
+            }
+            Sensor::Found { address, kind } => self.read_sensor(address, kind).await,
+        };
+        let reading = match reading {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!(chain = %self.name, error = %e, "Temperature read failed");
+                None
+            }
+        };
+        self.status.write().unwrap().temperature_c = reading.and_then(|t| t.chip());
+        self.temperature_tx.send_replace(reading);
+    }
+
+    async fn probe_sensor(&mut self) -> Result<(u8, SensorKind)> {
+        if self.chips <= SENSOR_CHIP_INDEX {
+            bail!("chain has no chip {SENSOR_CHIP_INDEX}, which carries the sensor");
+        }
+        let chip = ChipAddress::from_index(SENSOR_CHIP_INDEX);
+        self.enable_i2c(chip).await?;
+        for address in SENSOR_ADDRESSES {
+            let Ok(manufacturer) = self.i2c_read(chip, address, REG_MANUFACTURER_ID).await else {
+                continue;
+            };
+            let device = self.i2c_read(chip, address, REG_DEVICE_ID).await?;
+            if let Some(kind) = SensorKind::identify(manufacturer, device) {
+                return Ok((address, kind));
+            }
+        }
+        bail!("no known sensor answered")
+    }
+
+    async fn read_sensor(&mut self, address: u8, kind: SensorKind) -> Result<BoardTemperature> {
+        let chip = ChipAddress::from_index(SENSOR_CHIP_INDEX);
+        let config = self.i2c_read(chip, address, kind.config_register()).await?;
+        let mut bytes = Vec::with_capacity(5);
+        for &register in kind.reading_registers() {
+            bytes.push(self.i2c_read(chip, address, register).await?);
+        }
+        kind.decode(sensor::is_extended_range(config), &bytes)
+            .ok_or_else(|| anyhow!("sensor returned a malformed reading"))
+    }
+
+    /// Points a chip's TF and RF pins at its I2C master, leaving the rest
+    /// of MISC_CONTROL (baud rate, AsicBoost) as it is.
+    async fn enable_i2c(&mut self, chip: ChipAddress) -> Result<()> {
+        let misc = MiscControl::from_register(self.read_register(chip, MISC_CONTROL).await?);
+        let misc = MiscControl {
+            not_set_baud: true,
+            gate_block: false,
+            i2c_bus: false,
+            rf_as_sda: true,
+            tf_function: 3,
+            ..misc
+        };
+        self.write_register(chip, MISC_CONTROL, misc.to_register())?;
+        let back = self.read_register(chip, MISC_CONTROL).await?;
+        if back != misc.to_register() {
+            bail!(
+                "chip {chip} MISC_CONTROL reads back {back:#010x}, wrote {:#010x}",
+                misc.to_register()
+            );
+        }
+        self.i2c_wait_idle(chip).await?;
+        Ok(())
+    }
+
+    /// Reads one byte register of an I2C device behind `chip`.
+    async fn i2c_read(&mut self, chip: ChipAddress, address: u8, register: u8) -> Result<u8> {
+        const TRIES: u32 = 3;
+        const DO_COMMAND: u32 = 1 << 24;
+        let request = DO_COMMAND | ((address as u32) << 1) << 16 | (register as u32) << 8;
+        for _ in 0..TRIES {
+            self.i2c_wait_idle(chip).await?;
+            self.write_register(chip, GENERAL_I2C_COMMAND, request)?;
+            let reply = self.i2c_wait_idle(chip).await?;
+            // The controller sometimes reports another transaction's
+            // result; Braiins OS checks the echo too.
+            if reply & 0x00ff_ff00 == request & 0x00ff_ff00 {
+                return Ok(reply as u8);
+            }
+            self.wait_mining(Duration::from_millis(50)).await;
+        }
+        bail!("I2C read of {address:#04x}/{register:#04x} through chip {chip} kept failing")
+    }
+
+    /// Waits for a chip's I2C master to finish, returning its register.
+    async fn i2c_wait_idle(&mut self, chip: ChipAddress) -> Result<u32> {
+        const TRIES: u32 = 50;
+        const BUSY: u32 = 1 << 31;
+        for _ in 0..TRIES {
+            let value = self.read_register(chip, GENERAL_I2C_COMMAND).await?;
+            if value & BUSY == 0 {
+                return Ok(value);
+            }
+            self.wait_mining(Duration::from_millis(1)).await;
+        }
+        bail!("I2C master of chip {chip} stayed busy")
+    }
+
+    fn write_register(&mut self, chip: ChipAddress, register: u8, value: u32) -> Result<()> {
+        self.fpga.send_command(&Command::WriteRegister {
+            destination: Destination::Chip(chip),
+            register,
+            value,
+        })?;
+        Ok(())
+    }
+
+    /// Reads one register of one chip, mining on while the reply comes.
+    async fn read_register(&mut self, chip: ChipAddress, register: u8) -> Result<u32> {
+        // A reply that came after an earlier read gave up would be taken
+        // for this one.
+        while self.fpga.try_recv_register()?.is_some() {}
+        self.fpga.send_command(&Command::ReadRegister {
+            destination: Destination::Chip(chip),
+            register,
+        })?;
+        let deadline = Instant::now() + self.settings.reply_timeout;
+        loop {
+            if let Some(value) = self.fpga.try_recv_register()? {
+                return Ok(value);
+            }
+            if Instant::now() >= deadline {
+                bail!("chip {chip} did not answer a read of register {register:#04x}");
+            }
+            self.wait_mining(self.settings.poll_interval).await;
+        }
+    }
+
+    /// Sleeps for about `period` while keeping the job queue fed.
+    async fn wait_mining(&mut self, period: Duration) {
+        let end = Instant::now() + period;
+        loop {
+            if self.initialized {
+                self.poll().await;
+            }
+            let now = Instant::now();
+            if now >= end {
+                return;
+            }
+            time::sleep((end - now).min(self.settings.poll_interval)).await;
+        }
+    }
+
     async fn report_status(&mut self) {
         let hashrate = self.estimator.hashrate();
         let status = {
@@ -731,7 +959,7 @@ mod tests {
     use crate::asic::bm13xx::peripherals::ResetLine;
     use crate::asic::bm1387::fpga::fake::FakeFpga;
     use crate::asic::bm1387::register::MISC_CONTROL;
-    use crate::asic::bm1387::sim::SimChain;
+    use crate::asic::bm1387::sim::{SimChain, SimI2cDevice};
     use crate::asic::bm1387::work::tests::{fixed_template, task_for};
     use crate::job_source::GeneralPurposeBits;
     use crate::peripheral::regulator::VoltageRegulator;
@@ -849,6 +1077,83 @@ mod tests {
         assert!(at("9400mV") < at("on"));
         assert!(at("on") < at("release"));
         assert!(at("release") < at("8800mV"));
+    }
+
+    #[tokio::test]
+    async fn reads_the_board_sensor_through_chip_61() {
+        let settings = ChainSettings {
+            temperature_interval: Duration::from_millis(30),
+            ..settings(62)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(62, settings);
+        // A TMP451 in the extended range, as Braiins OS leaves it, slow
+        // enough to show busy for two reads after each transaction.
+        let mut sensor = SimI2cDevice::new(
+            0x4c,
+            &[
+                (0xfe, 0x55),
+                (0xff, 0x13),
+                (0x03, 0x04),
+                (0x02, 0x00),
+                (0x00, 64 + 45),
+                (0x15, 0x80),
+                (0x01, 64 + 71),
+                (0x10, 0x40),
+            ],
+        );
+        sensor.busy_reads = 2;
+        fake.state().sim.attach_i2c(SENSOR_CHIP_INDEX, sensor);
+
+        let (tx, _rx) = mpsc::channel(10_000);
+        let mut task = task_for(fixed_template(GeneralPurposeBits::full()));
+        task.share_tx = tx;
+        thread.update_task(task).await.unwrap();
+
+        let mut temperature = thread.temperature();
+        let reading = time::timeout(Duration::from_secs(5), async {
+            loop {
+                temperature.changed().await.unwrap();
+                if let Some(t) = *temperature.borrow() {
+                    return t;
+                }
+            }
+        })
+        .await
+        .expect("no temperature reading");
+        assert_eq!(reading.local, Some(45.5));
+        assert_eq!(reading.remote, Some(71.25));
+        assert_eq!(thread.status().temperature_c, Some(71.25));
+
+        let s = fake.state();
+        // Mining went on while the sensor was read, and only chip 61
+        // had its pins switched to I2C.
+        assert!(s.jobs_sent > CORES_PER_CHIP as u64 + 10);
+        let misc = |i| MiscControl::from_register(s.sim.register(i, MISC_CONTROL).unwrap());
+        assert_eq!(misc(SENSOR_CHIP_INDEX).tf_function, 3);
+        assert!(misc(SENSOR_CHIP_INDEX).multi_midstate);
+        assert_eq!(misc(SENSOR_CHIP_INDEX).baud_divisor, misc(0).baud_divisor);
+        assert_eq!(misc(0).tf_function, 0);
+        assert_eq!(s.sim.bad_frames, 0);
+    }
+
+    #[tokio::test]
+    async fn a_board_without_a_sensor_keeps_mining() {
+        let settings = ChainSettings {
+            temperature_interval: Duration::from_millis(20),
+            ..settings(62)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(62, settings);
+        let (tx, _rx) = mpsc::channel(10_000);
+        let mut task = task_for(fixed_template(GeneralPurposeBits::full()));
+        task.share_tx = tx;
+        thread.update_task(task).await.unwrap();
+        let sent = fake.state().jobs_sent;
+
+        // Three probes of three addresses each time out in this window.
+        time::sleep(Duration::from_millis(600)).await;
+        assert!(fake.state().jobs_sent > sent + 100);
+        assert_eq!(*thread.temperature().borrow(), None);
+        assert_eq!(fake.state().sim.bad_frames, 0);
     }
 
     #[tokio::test]

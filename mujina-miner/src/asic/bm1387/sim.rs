@@ -15,7 +15,9 @@ use bitcoin::hashes::{Hash, HashEngine, sha256, sha256d};
 
 use super::CHIP_ID;
 use super::command::ChipAddress;
-use super::register::{CHIP_ADDRESS, PLL_PARAMETER};
+use super::register::{
+    CHIP_ADDRESS, GENERAL_I2C_COMMAND, MISC_CONTROL, MiscControl, PLL_PARAMETER,
+};
 use super::response::{RESPONSE_LEN, Response};
 use crate::asic::bm13xx::crc::{crc5, crc16};
 
@@ -26,6 +28,34 @@ pub const DEFAULT_SIM_ZERO_BITS: u32 = 8;
 struct SimChip {
     address: Option<u8>,
     registers: HashMap<u8, u32>,
+    i2c: Option<SimI2cDevice>,
+}
+
+/// A device on a chip's I2C bus, such as a board's temperature sensor.
+#[derive(Clone, Debug, Default)]
+pub struct SimI2cDevice {
+    /// 7-bit address.
+    pub address: u8,
+    /// Byte registers.
+    pub registers: HashMap<u8, u8>,
+    /// Reads of GENERAL_I2C_COMMAND after each transaction that still
+    /// show it busy.
+    pub busy_reads: u32,
+    busy_left: u32,
+    /// Transactions carried out, writes included.
+    pub transactions: u64,
+    /// Writes carried out.
+    pub writes: u64,
+}
+
+impl SimI2cDevice {
+    pub fn new(address: u8, registers: &[(u8, u8)]) -> Self {
+        Self {
+            address,
+            registers: registers.iter().copied().collect(),
+            ..Self::default()
+        }
+    }
 }
 
 /// A simulated chain of BM1387 chips.
@@ -63,6 +93,16 @@ impl SimChain {
         self.chips[index].registers.get(&register).copied()
     }
 
+    /// Puts `device` on the I2C bus of the chip at `index`.
+    pub fn attach_i2c(&mut self, index: usize, device: SimI2cDevice) {
+        self.chips[index].i2c = Some(device);
+    }
+
+    /// The I2C device on the chip at `index`, to inspect or change.
+    pub fn i2c_mut(&mut self, index: usize) -> Option<&mut SimI2cDevice> {
+        self.chips[index].i2c.as_mut()
+    }
+
     /// Takes the next response the chain sent, if any.
     pub fn pop_response(&mut self) -> Option<[u8; RESPONSE_LEN]> {
         self.responses.pop_front()
@@ -98,8 +138,9 @@ impl SimChain {
             }
             // Read register.
             0x4 => {
-                let values: Vec<u32> = self
-                    .targets(broadcast, address)
+                let targets: Vec<usize> = self.targets(broadcast, address).collect();
+                let values: Vec<u32> = targets
+                    .into_iter()
                     .map(|i| self.read(i, register))
                     .collect();
                 for value in values {
@@ -118,7 +159,11 @@ impl SimChain {
                 let value = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]);
                 let targets: Vec<usize> = self.targets(broadcast, address).collect();
                 for i in targets {
-                    self.chips[i].registers.insert(register, value);
+                    if register == GENERAL_I2C_COMMAND {
+                        self.i2c_command(i, value);
+                    } else {
+                        self.chips[i].registers.insert(register, value);
+                    }
                 }
             }
             _ => self.bad_frames += 1,
@@ -133,8 +178,46 @@ impl SimChain {
             .map(|(i, _)| i)
     }
 
-    fn read(&self, index: usize, register: u8) -> u32 {
-        let chip = &self.chips[index];
+    /// Runs one transaction written to GENERAL_I2C_COMMAND: bit 24 starts
+    /// it, bits 23:16 hold the 8-bit address with the write flag in bit
+    /// 16, bits 15:8 the register and bits 7:0 the data. The result reads
+    /// back from the same register, data filled in for a read.
+    fn i2c_command(&mut self, index: usize, value: u32) {
+        let chip = &mut self.chips[index];
+        let misc =
+            MiscControl::from_register(chip.registers.get(&MISC_CONTROL).copied().unwrap_or(0));
+        let pins_set = misc.tf_function == 3 && misc.rf_as_sda;
+        chip.registers.insert(GENERAL_I2C_COMMAND, value);
+        let (Some(device), true) = (chip.i2c.as_mut(), pins_set && value & 1 << 24 != 0) else {
+            return;
+        };
+        let hw_address = (value >> 16) as u8;
+        let register = (value >> 8) as u8;
+        if hw_address >> 1 != device.address {
+            return;
+        }
+        device.transactions += 1;
+        device.busy_left = device.busy_reads;
+        let result = if hw_address & 1 != 0 {
+            device.writes += 1;
+            device.registers.insert(register, value as u8);
+            value
+        } else {
+            let data = device.registers.get(&register).copied().unwrap_or(0xff);
+            value & !0xff | data as u32
+        };
+        chip.registers.insert(GENERAL_I2C_COMMAND, result);
+    }
+
+    fn read(&mut self, index: usize, register: u8) -> u32 {
+        let chip = &mut self.chips[index];
+        if register == GENERAL_I2C_COMMAND
+            && let Some(device) = chip.i2c.as_mut()
+            && device.busy_left > 0
+        {
+            device.busy_left -= 1;
+            return 1 << 31;
+        }
         match register {
             CHIP_ADDRESS => (CHIP_ID as u32) << 16 | 0x90 << 8 | chip.address.unwrap_or(0) as u32,
             // The PLL register reads back with bit 31 set.

@@ -17,6 +17,7 @@ pub mod command;
 pub mod fpga;
 pub mod register;
 pub mod response;
+pub mod sensor;
 pub mod sim;
 pub mod thread;
 pub mod work;
