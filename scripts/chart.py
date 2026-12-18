@@ -103,9 +103,9 @@ def main():
     ap.add_argument(
         "--settle",
         type=float,
-        default=3,
+        default=5,
         help="minutes at the start of each run left out of its average "
-        "(default 3), while hashrate estimates settle",
+        "(default 5), while hashrate estimates settle",
     )
     ap.add_argument(
         "--smooth",
