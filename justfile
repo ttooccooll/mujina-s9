@@ -47,6 +47,14 @@ run:
 test-bitaxe-gamma tier='smoke':
     cargo test --locked --test bitaxe_gamma -- --ignored --nocapture --test-threads=1 {{tier}}
 
+# Build the daemon for the Antminer S9 control board (Zynq, armv7 musl).
+# Needs the armv7-unknown-linux-musleabihf Rust target, cargo-zigbuild
+# and zig, which links and compiles the C parts without a sysroot.
+[group('hw')]
+build-s9: (_require "cargo-zigbuild")
+    cargo zigbuild --locked --release --no-default-features --bin mujina-minerd --target armv7-unknown-linux-musleabihf
+    @echo "target/armv7-unknown-linux-musleabihf/release/mujina-minerd"
+
 # Update all dependencies to their newest allowed versions
 [group('deps')]
 update-deps: _require-cargo-cooldown

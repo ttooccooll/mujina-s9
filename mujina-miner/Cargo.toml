@@ -67,7 +67,11 @@ name = "mujina-tui"
 path = "src/bin/tui.rs"
 
 [features]
-default = ["udev"]
+default = ["tls", "udev"]
+# HTTPS for the API client through the platform's TLS library. The
+# client only talks to the local daemon over plain HTTP, so builds for
+# a control board can leave this out and need no OpenSSL.
+tls = ["reqwest/default-tls"]
 # USB serial port lookup through libudev on Linux. Disable it to build
 # for targets without libudev, such as a musl-based control board OS
 # where hashboards are not on USB.
