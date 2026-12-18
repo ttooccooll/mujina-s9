@@ -279,6 +279,31 @@ impl Backplane {
 
                 self.start_board(key, conn).await;
             }
+            Device::Platform(device_info) => {
+                let Some(descriptor) = self.virtual_registry.find(device_info.device_type) else {
+                    error!(
+                        device_type = device_info.device_type,
+                        "No board descriptor for built-in board"
+                    );
+                    return Ok(());
+                };
+
+                info!(board = descriptor.name, "Built-in board found.");
+
+                let conn = match (descriptor.create_fn)().await {
+                    Ok(conn) => conn,
+                    Err(e) => {
+                        error!(
+                            board = descriptor.name,
+                            error = %e,
+                            "Failed to create built-in board"
+                        );
+                        return Ok(());
+                    }
+                };
+
+                self.start_board(key, conn).await;
+            }
         }
 
         Ok(())
