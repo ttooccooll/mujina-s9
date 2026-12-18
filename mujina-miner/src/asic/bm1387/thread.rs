@@ -324,11 +324,33 @@ enum Sensor {
     Unprobed { tries: u32 },
     /// Found at a 7-bit address.
     Found { address: u8, kind: SensorKind },
-    /// Given up on.
+    /// The chain has no chip to carry a sensor.
     Absent,
 }
 
+/// Probes made one temperature interval apart before the thread warns
+/// and slows down. On a live S9i the first probes of a board could fail
+/// while the other chains were still coming up, and the same sensor
+/// answered later, so the thread never gives up on a sensor for good.
 const SENSOR_PROBE_TRIES: u32 = 3;
+
+/// After [`SENSOR_PROBE_TRIES`], probe once every this many intervals.
+const SENSOR_RETRY_EVERY: u32 = 6;
+
+/// Why a sensor probe found nothing.
+#[derive(Debug)]
+enum ProbeError {
+    /// The chain is too short to have the sensor chip; no point retrying.
+    NoSensorChip(anyhow::Error),
+    /// Anything else, which may clear up.
+    Failed(anyhow::Error),
+}
+
+impl From<anyhow::Error> for ProbeError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Failed(e)
+    }
+}
 
 struct Actor<M> {
     name: String,
@@ -936,18 +958,30 @@ impl<M: Mmio> Actor<M> {
         let reading = match self.sensor {
             Sensor::Absent => return,
             Sensor::Unprobed { tries } => {
+                self.sensor = Sensor::Unprobed { tries: tries + 1 };
+                let due = tries < SENSOR_PROBE_TRIES
+                    || (tries - SENSOR_PROBE_TRIES) % SENSOR_RETRY_EVERY == SENSOR_RETRY_EVERY - 1;
+                if !due {
+                    return;
+                }
                 match self.probe_sensor().await {
                     Ok((address, kind)) => {
                         info!(chain = %self.name, ?kind, address, "Temperature sensor found");
                         self.sensor = Sensor::Found { address, kind };
                     }
-                    Err(e) if tries + 1 >= SENSOR_PROBE_TRIES => {
-                        warn!(chain = %self.name, error = %e, "No temperature sensor, giving up");
+                    Err(ProbeError::NoSensorChip(e)) => {
+                        warn!(chain = %self.name, error = %e, "No temperature sensor");
                         self.sensor = Sensor::Absent;
                     }
-                    Err(e) => {
+                    Err(ProbeError::Failed(e)) if tries + 1 == SENSOR_PROBE_TRIES => {
+                        warn!(
+                            chain = %self.name,
+                            error = %e,
+                            "Temperature sensor not found yet, still trying"
+                        );
+                    }
+                    Err(ProbeError::Failed(e)) => {
                         debug!(chain = %self.name, error = %e, "Temperature sensor probe failed");
-                        self.sensor = Sensor::Unprobed { tries: tries + 1 };
                     }
                 }
                 return;
@@ -965,9 +999,11 @@ impl<M: Mmio> Actor<M> {
         self.temperature_tx.send_replace(reading);
     }
 
-    async fn probe_sensor(&mut self) -> Result<(u8, SensorKind)> {
+    async fn probe_sensor(&mut self) -> Result<(u8, SensorKind), ProbeError> {
         if self.chips <= SENSOR_CHIP_INDEX {
-            bail!("chain has no chip {SENSOR_CHIP_INDEX}, which carries the sensor");
+            return Err(ProbeError::NoSensorChip(anyhow!(
+                "chain has no chip {SENSOR_CHIP_INDEX}, which carries the sensor"
+            )));
         }
         let chip = ChipAddress::from_index(SENSOR_CHIP_INDEX);
         self.enable_i2c(chip).await?;
@@ -980,7 +1016,7 @@ impl<M: Mmio> Actor<M> {
                 return Ok((address, kind));
             }
         }
-        bail!("no known sensor answered")
+        Err(anyhow!("no known sensor answered").into())
     }
 
     async fn read_sensor(&mut self, address: u8, kind: SensorKind) -> Result<BoardTemperature> {
@@ -997,7 +1033,8 @@ impl<M: Mmio> Actor<M> {
     /// Points a chip's TF and RF pins at its I2C master, leaving the rest
     /// of MISC_CONTROL (baud rate, AsicBoost) as it is.
     async fn enable_i2c(&mut self, chip: ChipAddress) -> Result<()> {
-        let misc = MiscControl::from_register(self.read_register(chip, MISC_CONTROL).await?);
+        let misc =
+            MiscControl::from_register(self.read_register_retrying(chip, MISC_CONTROL).await?);
         let misc = MiscControl {
             not_set_baud: true,
             gate_block: false,
@@ -1007,7 +1044,7 @@ impl<M: Mmio> Actor<M> {
             ..misc
         };
         self.write_register(chip, MISC_CONTROL, misc.to_register())?;
-        let back = self.read_register(chip, MISC_CONTROL).await?;
+        let back = self.read_register_retrying(chip, MISC_CONTROL).await?;
         if back != misc.to_register() {
             bail!(
                 "chip {chip} MISC_CONTROL reads back {back:#010x}, wrote {:#010x}",
@@ -1058,6 +1095,24 @@ impl<M: Mmio> Actor<M> {
             value,
         })?;
         Ok(())
+    }
+
+    /// Reads a register, trying again a few times 50 ms apart. A single
+    /// reply can go missing on a busy link; the sensor path is not worth
+    /// losing for that.
+    async fn read_register_retrying(&mut self, chip: ChipAddress, register: u8) -> Result<u32> {
+        const TRIES: u32 = 3;
+        let mut last = None;
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                self.wait_mining(Duration::from_millis(50)).await;
+            }
+            match self.read_register(chip, register).await {
+                Ok(value) => return Ok(value),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.expect("at least one try"))
     }
 
     /// Reads one register of one chip, mining on while the reply comes.
@@ -1367,6 +1422,50 @@ mod tests {
         assert_eq!(misc(SENSOR_CHIP_INDEX).baud_divisor, misc(0).baud_divisor);
         assert_eq!(misc(0).tf_function, 0);
         assert_eq!(s.sim.bad_frames, 0);
+    }
+
+    #[tokio::test]
+    async fn a_sensor_that_answers_late_is_still_found() {
+        let settings = ChainSettings {
+            temperature_interval: Duration::from_millis(10),
+            ..settings(62)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(62, settings);
+        let sensor = SimI2cDevice::new(
+            0x4c,
+            &[
+                (0xfe, 0x55),
+                (0xff, 0x13),
+                (0x03, 0x04),
+                (0x02, 0x00),
+                (0x00, 64 + 45),
+                (0x15, 0x00),
+                (0x01, 64 + 60),
+                (0x10, 0x00),
+            ],
+        );
+        fake.state().sim.attach_i2c(SENSOR_CHIP_INDEX, sensor);
+        let (tx, _rx) = mpsc::channel(10_000);
+        let mut task = task_for(fixed_template(GeneralPurposeBits::full()));
+        task.share_tx = tx;
+        thread.update_task(task).await.unwrap();
+        // Enough lost replies to fail the first four probes, each of
+        // which tries its first read three times; the fifth gets through.
+        fake.state().sim.deaf_reads = 12;
+
+        let mut temperature = thread.temperature();
+        let reading = time::timeout(Duration::from_secs(5), async {
+            loop {
+                temperature.changed().await.unwrap();
+                if let Some(t) = *temperature.borrow() {
+                    return t;
+                }
+            }
+        })
+        .await
+        .expect("the sensor was given up on");
+        assert_eq!(reading.remote, Some(60.0));
+        assert_eq!(fake.state().sim.deaf_reads, 0);
     }
 
     #[tokio::test]

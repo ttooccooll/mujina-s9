@@ -70,6 +70,9 @@ pub struct SimChain {
     pub jobs_received: u64,
     /// Frames rejected for a bad CRC or shape.
     pub bad_frames: u64,
+    /// Reads of one chip's register to leave unanswered, as when a reply
+    /// is lost on the link.
+    pub deaf_reads: u32,
 }
 
 impl SimChain {
@@ -81,6 +84,7 @@ impl SimChain {
             zero_bits: DEFAULT_SIM_ZERO_BITS,
             jobs_received: 0,
             bad_frames: 0,
+            deaf_reads: 0,
         }
     }
 
@@ -150,6 +154,10 @@ impl SimChain {
             }
             // Read register.
             0x4 => {
+                if !broadcast && self.deaf_reads > 0 {
+                    self.deaf_reads -= 1;
+                    return;
+                }
                 let targets: Vec<usize> = self.targets(broadcast, address).collect();
                 let values: Vec<u32> = targets
                     .into_iter()

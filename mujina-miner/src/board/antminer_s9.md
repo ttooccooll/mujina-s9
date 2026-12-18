@@ -21,7 +21,10 @@ in place of the stock miner. It talks to the hardware directly:
 - The fans are a fifth UIO block, `fan-control`: four tachometers and
   one PWM duty for all fans.
 - The chip temperature comes from a TMP451 (or compatible) sensor that
-  hangs off chip 61's I2C pins and is read through that chip.
+  hangs off chip 61's I2C pins and is read through that chip. A sensor
+  that does not answer at first is probed again, three times 5 s apart
+  and then every 30 s: on a live S9i one board's sensor chip missed the
+  first probes while the other chains were still coming up.
 
 `N` is the connector number printed on the control board, 6, 7 and 8 on
 a stock S9.
