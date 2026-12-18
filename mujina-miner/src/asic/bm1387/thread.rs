@@ -52,6 +52,10 @@ use crate::types::{Difficulty, HashRate, HashrateEstimator, Voltage};
 pub struct ChainSettings {
     /// Chip clock.
     pub frequency_hz: u64,
+    /// Clocks for single chips, by position on the chain, set after the
+    /// whole chain is at `frequency_hz`. A chip past the end of the list
+    /// keeps `frequency_hz`.
+    pub chip_frequency_hz: Vec<u64>,
     /// Midstates per job: four turns on AsicBoost.
     pub midstates: MidstateCount,
     /// Ticket mask difficulty, a power of two.
@@ -91,6 +95,7 @@ impl Default for ChainSettings {
     fn default() -> Self {
         Self {
             frequency_hz: 650_000_000,
+            chip_frequency_hz: Vec::new(),
             midstates: MidstateCount::Four,
             ticket_difficulty: 64,
             nonce_check_target: None,
@@ -119,6 +124,36 @@ pub struct ChipCounts {
 /// Per-chip counts, shared with the board for tuning and display.
 pub type ChipStats = Arc<RwLock<Vec<ChipCounts>>>;
 
+/// Per-chip clocks as last set, by position on the chain. Empty until
+/// the chain is up.
+pub type ChipClocks = Arc<RwLock<Vec<u64>>>;
+
+/// Changes a running chain's clocks. The board keeps one to tune the
+/// chips while the scheduler owns the thread.
+#[derive(Clone)]
+pub struct ChainControl {
+    command_tx: mpsc::Sender<ThreadCommand>,
+    clocks: ChipClocks,
+}
+
+impl ChainControl {
+    /// Each chip's clock as last set. Empty until the chain is up.
+    pub fn clocks(&self) -> Vec<u64> {
+        self.clocks.read().unwrap().clone()
+    }
+
+    /// Sets each chip's clock, by position on the chain, and returns the
+    /// clocks the PLL could make. `hz` needs one entry per chip.
+    pub async fn set_clocks(&self, hz: Vec<u64>) -> Result<Vec<u64>> {
+        let (reply, rx) = oneshot::channel();
+        self.command_tx
+            .send(ThreadCommand::SetClocks { hz, reply })
+            .await
+            .map_err(|_| anyhow!("chain thread has stopped"))?;
+        rx.await.map_err(|_| anyhow!("chain thread has stopped"))?
+    }
+}
+
 /// A hash thread for one S9 chain.
 pub struct Bm1387Thread {
     name: String,
@@ -127,6 +162,7 @@ pub struct Bm1387Thread {
     capabilities: HashThreadCapabilities,
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
+    clocks: ChipClocks,
     temperature: watch::Receiver<Option<BoardTemperature>>,
 }
 
@@ -142,12 +178,14 @@ impl Bm1387Thread {
         let (event_tx, event_rx) = mpsc::channel(100);
         let status = Arc::new(RwLock::new(HashThreadStatus::default()));
         let chip_stats = ChipStats::default();
+        let clocks = ChipClocks::default();
         let (temperature_tx, temperature) = watch::channel(None);
 
         let outputs = Outputs {
             event_tx,
             status: status.clone(),
             chip_stats: chip_stats.clone(),
+            clocks: clocks.clone(),
             temperature_tx,
         };
         let actor = Actor::new(name.clone(), settings, fpga, peripherals, outputs);
@@ -160,7 +198,16 @@ impl Bm1387Thread {
             capabilities: HashThreadCapabilities::default(),
             status,
             chip_stats,
+            clocks,
             temperature,
+        }
+    }
+
+    /// A handle for changing the chain's clocks while it mines.
+    pub fn control(&self) -> ChainControl {
+        ChainControl {
+            command_tx: self.command_tx.clone(),
+            clocks: self.clocks.clone(),
         }
     }
 
@@ -250,6 +297,10 @@ enum ThreadCommand {
     GoIdle {
         reply: Reply,
     },
+    SetClocks {
+        hz: Vec<u64>,
+        reply: oneshot::Sender<Result<Vec<u64>>>,
+    },
 }
 
 /// What a work id was last used for.
@@ -287,6 +338,7 @@ struct Actor<M> {
     event_tx: mpsc::Sender<HashThreadEvent>,
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
+    clocks: ChipClocks,
     temperature_tx: watch::Sender<Option<BoardTemperature>>,
     sensor: Sensor,
     up_since: Option<Instant>,
@@ -313,6 +365,7 @@ struct Outputs {
     event_tx: mpsc::Sender<HashThreadEvent>,
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
+    clocks: ChipClocks,
     temperature_tx: watch::Sender<Option<BoardTemperature>>,
 }
 
@@ -328,6 +381,7 @@ impl<M: Mmio> Actor<M> {
             event_tx,
             status,
             chip_stats,
+            clocks,
             temperature_tx,
         } = outputs;
         let ticket_target = settings
@@ -341,6 +395,7 @@ impl<M: Mmio> Actor<M> {
             event_tx,
             status,
             chip_stats,
+            clocks,
             temperature_tx,
             sensor: Sensor::Unprobed { tries: 0 },
             up_since: None,
@@ -398,6 +453,14 @@ impl<M: Mmio> Actor<M> {
                         ThreadCommand::GoIdle { reply } => {
                             reply.send(Ok(self.go_idle())).ok();
                         }
+                        ThreadCommand::SetClocks { hz, reply } => {
+                            let result = if self.initialized {
+                                self.set_clocks(&hz).await
+                            } else {
+                                Err(anyhow!("chain is not up"))
+                            };
+                            reply.send(result).ok();
+                        }
                     }
                 }
 
@@ -419,7 +482,7 @@ impl<M: Mmio> Actor<M> {
         } else {
             self.settings.expected_chips
         };
-        let expected = nominal_chain_hashrate(chips, self.settings.frequency_hz);
+        let expected = self.nominal_hashrate(chips);
         self.event_tx
             .send(HashThreadEvent::ExpectedHashRate(HashRate(expected as u64)))
             .await
@@ -510,6 +573,13 @@ impl<M: Mmio> Actor<M> {
 
         self.enumerate().await?;
         self.set_pll(s.frequency_hz)?;
+        if !s.chip_frequency_hz.is_empty() {
+            let mut clocks = self.clocks.read().unwrap().clone();
+            for (clock, &hz) in clocks.iter_mut().zip(&s.chip_frequency_hz) {
+                *clock = hz;
+            }
+            self.apply_clocks(&clocks)?;
+        }
         self.set_baud(s.baud).await?;
 
         let mask = TicketMask::new(s.ticket_difficulty).ok_or_else(|| {
@@ -534,7 +604,7 @@ impl<M: Mmio> Actor<M> {
         info!(
             chain = %self.name,
             chips = self.chips,
-            mhz = s.frequency_hz / 1_000_000,
+            mhz = self.mean_clock() / 1_000_000,
             volts = s.voltage.volts(),
             "Chain up"
         );
@@ -610,11 +680,92 @@ impl<M: Mmio> Actor<M> {
             register: PLL_PARAMETER,
             value: pll.to_register(),
         })?;
+        *self.clocks.write().unwrap() = vec![pll.frequency_hz(); self.chips];
         self.fpga.set_work_time(fpga::work_time_ticks(
             self.settings.midstates,
             pll.frequency_hz(),
         ));
         Ok(())
+    }
+
+    /// Writes the PLL of each chip whose clock changes, then times work
+    /// for the fastest chip so none of them runs out of nonces. Slower
+    /// chips get new work before they finish a range, which costs them
+    /// nothing, since a nonce range has no value once it is replaced.
+    fn apply_clocks(&mut self, hz: &[u64]) -> Result<Vec<u64>> {
+        if hz.len() != self.chips {
+            bail!("{} clocks given for {} chips", hz.len(), self.chips);
+        }
+        let plls = hz
+            .iter()
+            .map(|&f| Pll::for_frequency(f).ok_or_else(|| anyhow!("no PLL setting for {f} Hz")))
+            .collect::<Result<Vec<_>>>()?;
+        let current = self.clocks.read().unwrap().clone();
+        let actual: Vec<u64> = plls.iter().map(|p| p.frequency_hz()).collect();
+
+        if plls.iter().all(|p| *p == plls[0]) && current.iter().any(|&f| f != actual[0]) {
+            self.fpga.send_command(&Command::WriteRegister {
+                destination: Destination::All,
+                register: PLL_PARAMETER,
+                value: plls[0].to_register(),
+            })?;
+        } else {
+            for (i, pll) in plls.iter().enumerate() {
+                if current.get(i) != Some(&pll.frequency_hz()) {
+                    self.fpga.send_command(&Command::WriteRegister {
+                        destination: Destination::Chip(ChipAddress::from_index(i)),
+                        register: PLL_PARAMETER,
+                        value: pll.to_register(),
+                    })?;
+                }
+            }
+        }
+
+        let fastest = actual
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(self.settings.frequency_hz);
+        self.fpga
+            .set_work_time(fpga::work_time_ticks(self.settings.midstates, fastest));
+        *self.clocks.write().unwrap() = actual.clone();
+        Ok(actual)
+    }
+
+    async fn set_clocks(&mut self, hz: &[u64]) -> Result<Vec<u64>> {
+        let actual = self.apply_clocks(hz)?;
+        let min = actual.iter().min().copied().unwrap_or(0);
+        let max = actual.iter().max().copied().unwrap_or(0);
+        debug!(
+            chain = %self.name,
+            min_mhz = min / 1_000_000,
+            max_mhz = max / 1_000_000,
+            mean_mhz = self.mean_clock() / 1_000_000,
+            "Clocks set"
+        );
+        let expected = self.nominal_hashrate(self.chips);
+        self.event_tx
+            .send(HashThreadEvent::ExpectedHashRate(HashRate(expected as u64)))
+            .await
+            .ok();
+        Ok(actual)
+    }
+
+    fn mean_clock(&self) -> u64 {
+        let clocks = self.clocks.read().unwrap();
+        if clocks.is_empty() {
+            return self.settings.frequency_hz;
+        }
+        clocks.iter().sum::<u64>() / clocks.len() as u64
+    }
+
+    /// Hashrate the chips would make with every core working.
+    fn nominal_hashrate(&self, chips: usize) -> f64 {
+        let clocks = self.clocks.read().unwrap();
+        if clocks.is_empty() {
+            return nominal_chain_hashrate(chips, self.settings.frequency_hz);
+        }
+        clocks.iter().map(|&f| nominal_chain_hashrate(1, f)).sum()
     }
 
     /// Moves chips and core to `baud`. The chips switch as soon as the
@@ -1082,6 +1233,80 @@ mod tests {
         assert!(at("9400mV") < at("on"));
         assert!(at("on") < at("release"));
         assert!(at("release") < at("8800mV"));
+    }
+
+    #[tokio::test]
+    async fn clocks_can_differ_per_chip() {
+        let settings = ChainSettings {
+            chip_frequency_hz: vec![600_000_000],
+            ..settings(3)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(3, settings);
+        let control = thread.control();
+        assert!(control.set_clocks(vec![650_000_000; 3]).await.is_err());
+
+        let (tx, _rx) = mpsc::channel(100);
+        let mut task = task_for(fixed_template(GeneralPurposeBits::full()));
+        task.share_tx = tx;
+        thread.update_task(task).await.unwrap();
+
+        let pll = |mhz: u64| Pll::for_frequency(mhz * 1_000_000).unwrap();
+        // The start list covers chip 0; the others keep the chain clock.
+        assert_eq!(
+            control.clocks(),
+            vec![600_000_000, 650_000_000, 650_000_000]
+        );
+        assert_eq!(
+            fake.state().sim.register(0, PLL_PARAMETER),
+            Some(pll(600).to_register())
+        );
+
+        let actual = control
+            .set_clocks(vec![700_000_000, 550_000_000, 650_000_000])
+            .await
+            .unwrap();
+        assert_eq!(
+            actual,
+            vec![
+                pll(700).frequency_hz(),
+                pll(550).frequency_hz(),
+                pll(650).frequency_hz()
+            ]
+        );
+        {
+            let s = fake.state();
+            assert_eq!(
+                s.sim.register(0, PLL_PARAMETER),
+                Some(pll(700).to_register())
+            );
+            assert_eq!(
+                s.sim.register(1, PLL_PARAMETER),
+                Some(pll(550).to_register())
+            );
+            assert_eq!(
+                s.sim.register(2, PLL_PARAMETER),
+                Some(pll(650).to_register())
+            );
+            // Work is timed for the fastest chip.
+            assert_eq!(
+                s.work_time,
+                fpga::work_time_ticks(MidstateCount::Four, pll(700).frequency_hz())
+            );
+        }
+
+        // One clock for all goes out as a single broadcast.
+        control.set_clocks(vec![625_000_000; 3]).await.unwrap();
+        for i in 0..3 {
+            assert_eq!(
+                fake.state().sim.register(i, PLL_PARAMETER),
+                Some(pll(625).to_register())
+            );
+        }
+
+        assert!(control.set_clocks(vec![650_000_000; 2]).await.is_err());
+        assert!(control.set_clocks(vec![50_000_000; 3]).await.is_err());
+        // A refused change leaves the clocks alone.
+        assert_eq!(control.clocks(), vec![pll(625).frequency_hz(); 3]);
     }
 
     #[tokio::test]
