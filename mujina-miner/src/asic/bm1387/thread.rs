@@ -568,8 +568,10 @@ impl<M: Mmio> Actor<M> {
         self.fpga
             .set_work_time(fpga::work_time_ticks(s.midstates, s.frequency_hz));
 
+        // Stock bosminer waits about four seconds after the reset before
+        // it counts the chips. One second is not always enough.
         self.peripherals.reset_line.release().await?;
-        time::sleep(s.power_delay).await;
+        time::sleep(s.power_delay * 4).await;
 
         self.enumerate().await?;
         self.set_pll(s.frequency_hz)?;
@@ -1220,7 +1222,7 @@ mod tests {
         }
         assert_eq!(s.sim.bad_frames, 0);
         // Core at the fast link speed and the 650 MHz job period.
-        assert_eq!(s.baud, 3);
+        assert_eq!(s.baud, 0x07);
         assert_eq!(
             s.work_time,
             fpga::work_time_ticks(MidstateCount::Four, 650_000_000)

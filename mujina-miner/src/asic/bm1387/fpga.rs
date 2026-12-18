@@ -30,8 +30,14 @@ use thiserror::Error;
 use super::command::Command;
 use super::work::{MidstateCount, Work};
 
-/// Clock the core counts baud and work time in.
+/// Clock the core counts work time in.
 pub const F_CLK_HZ: u32 = 50_000_000;
+
+/// Clock the core's UART divides down to the baud rate: `baud = 12.5 MHz /
+/// (div + 1)`. Older Braiins OS sources describe the UART as 50 MHz / 16,
+/// but s9-io 1.0.2, the core Braiins OS 21.04 loads, runs it twice as fast:
+/// its bosminer sets divisor 0x6b for 115740 baud and 0x07 for 1.5625 Mbaud.
+pub const UART_CLK_HZ: u32 = 12_500_000;
 
 /// Word-level access to one register window.
 ///
@@ -202,8 +208,8 @@ pub fn work_id_count(midstates: MidstateCount) -> usize {
 
 /// Divisor for the core's `BAUD` register and the baud it actually gives.
 pub fn baud_divisor(baud: u32) -> (u32, u32) {
-    let div = ((F_CLK_HZ as f64 / (8.0 * baud as f64)).round() as u32).max(1) - 1;
-    (div, F_CLK_HZ / (8 * (div + 1)))
+    let div = ((UART_CLK_HZ as f64 / baud as f64).round() as u32).max(1) - 1;
+    (div, UART_CLK_HZ / (div + 1))
 }
 
 /// `WORK_TIME` ticks for chips at `pll_hz`: 90% of the time a core takes to
@@ -649,7 +655,7 @@ pub mod fake {
 
     use super::super::response::{RESPONSE_LEN, Response};
     use super::super::sim::SimChain;
-    use super::{ChainWindows, FpgaVersion, Mmio, regs};
+    use super::{ChainWindows, FpgaVersion, Mmio, UART_CLK_HZ, regs};
     use crate::asic::bm13xx::crc::{crc5, crc16};
 
     #[derive(Clone, Copy, Debug)]
@@ -676,6 +682,9 @@ pub mod fake {
         pub jobs_sent: u64,
         /// Jobs written while the core was disabled, dropped.
         pub jobs_dropped: u64,
+        /// Command frames lost because the core and the chips were at
+        /// different baud rates.
+        pub garbled_frames: u64,
         /// Time between jobs in place of `WORK_TIME`, to run tests faster
         /// than real chips.
         pub job_period: Option<Duration>,
@@ -703,6 +712,14 @@ pub mod fake {
             self.ctrl & regs::common::CTRL_ENABLE != 0
         }
 
+        /// Whether the core's UART is within 5% of the chips' baud, as a
+        /// real UART needs to read the other side.
+        fn link_matches(&self) -> bool {
+            let core = UART_CLK_HZ / (self.baud + 1);
+            let chips = self.sim.baud();
+            core.abs_diff(chips) * 20 <= chips
+        }
+
         fn push_cmd_word(&mut self, word: u32) {
             self.cmd_tx.extend_from_slice(&word.to_le_bytes());
             loop {
@@ -716,6 +733,10 @@ pub mod fake {
                     return;
                 }
                 let mut frame: Vec<u8> = self.cmd_tx.drain(..padded).take(payload_len).collect();
+                if !self.link_matches() {
+                    self.garbled_frames += 1;
+                    continue;
+                }
                 frame.push(crc5(&frame));
                 self.sim.receive(&frame);
                 self.route_responses();
@@ -844,6 +865,7 @@ pub mod fake {
                     job_room: true,
                     jobs_sent: 0,
                     jobs_dropped: 0,
+                    garbled_frames: 0,
                     job_period: None,
                     cmd_tx: Vec::new(),
                     cmd_rx: VecDeque::new(),
@@ -981,7 +1003,17 @@ mod tests {
         let fake = FakeFpga::new(SimChain::new(chips));
         let mut chain = FpgaChain::new(fake.windows(), midstates);
         chain.init().unwrap();
+        // Match the chips' reset baud, or nothing gets through.
+        chain.set_baud_divisor(baud_divisor(115_740).0);
         (fake, chain)
+    }
+
+    #[test]
+    fn nothing_gets_through_at_the_wrong_baud() {
+        let (fake, mut chain) = chain(3, MidstateCount::One);
+        chain.set_baud_divisor(baud_divisor(2 * 115_740).0);
+        chain.send_command(&Command::ChainInactive).unwrap();
+        assert_eq!(fake.state().garbled_frames, 1);
     }
 
     #[test]
@@ -1006,8 +1038,9 @@ mod tests {
 
     #[test]
     fn baud_divisors() {
-        assert_eq!(baud_divisor(115_200), (53, 115_740));
-        assert_eq!(baud_divisor(1_562_500), (3, 1_562_500));
+        // What bosminer on Braiins OS 21.04 writes to the core.
+        assert_eq!(baud_divisor(115_740), (0x6b, 115_740));
+        assert_eq!(baud_divisor(1_562_500), (0x07, 1_562_500));
     }
 
     #[test]

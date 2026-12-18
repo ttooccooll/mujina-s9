@@ -143,9 +143,14 @@ The code is in three places:
 Each chain comes up the way Braiins OS brings it up:
 
 1. Hold the chain in reset with its power off, then power it at 9.4 V.
-2. Start the FPGA block and release reset.
+2. Start the FPGA block, release reset and give the chips four seconds.
 3. Count the chips and give each an address, in chain order.
-4. Set the PLL, then move chips and FPGA from 115200 baud to 1.5625 Mbaud.
+4. Set the PLL, then move chips and FPGA from 115740 baud to 1.5625 Mbaud.
+
+The FPGA's UART runs from a 12.5 MHz clock on the s9-io 1.0.2 core that
+Braiins OS 21.04 loads, so its divisor is 107 at 115740 baud and 7 at
+1.5625 Mbaud. Older Braiins OS sources give a slower clock; with those
+divisors the core talks at twice the chips' speed and no chip answers.
 5. Set the ticket mask, then send one job per core to open the cores.
 6. Drop to the mining voltage.
 

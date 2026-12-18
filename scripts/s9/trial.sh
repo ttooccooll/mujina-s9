@@ -72,7 +72,9 @@ trap 'exit 1' INT TERM HUP
 echo "trial: stopping $stock"
 /etc/init.d/$stock stop
 sleep 3
-if ps | grep -v grep | grep -q "$stock"; then
+# Match the daemon itself, not bosminer_report or bosminer_monitor,
+# which Braiins OS keeps running after `bosminer stop`.
+if ps | grep -v grep | grep -qE "(^|[ /])$stock( |\$)"; then
     die "$stock is still running"
 fi
 

@@ -93,6 +93,18 @@ impl SimChain {
         self.chips[index].registers.get(&register).copied()
     }
 
+    /// Baud the chips listen at: what the first chip's MISC_CONTROL was
+    /// last set to, or the reset rate.
+    pub fn baud(&self) -> u32 {
+        let divisor = self
+            .chips
+            .first()
+            .and_then(|chip| chip.registers.get(&MISC_CONTROL))
+            .map(|&value| MiscControl::from_register(value).baud_divisor)
+            .unwrap_or(MiscControl::RESET_BAUD_DIVISOR);
+        MiscControl::baud_rate(divisor)
+    }
+
     /// Puts `device` on the I2C bus of the chip at `index`.
     pub fn attach_i2c(&mut self, index: usize, device: SimI2cDevice) {
         self.chips[index].i2c = Some(device);
