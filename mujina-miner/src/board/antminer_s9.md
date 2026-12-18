@@ -78,7 +78,10 @@ This does three things over SSH:
    miner again, however the run ends. A reboot also brings the stock
    miner back.
 
-Every `MUJINA_*` variable set on the host is passed to the trial.
+Every `MUJINA_*` variable set on the host is passed to the trial. With
+no `MUJINA_POOL_URL`, the trial mines to the first pool in the miner's
+own `/etc/bosminer.toml` when that is a Stratum V1 pool, so the stock run
+and the trial are compared on the same pool.
 
 To run it by hand on the miner instead:
 
