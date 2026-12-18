@@ -220,6 +220,16 @@ in `MUJINA_S9_TUNE_FILE` so a restart does not start over.
 
 These are the choices that are not obvious from the code alone.
 
+- **The BM1387 sits beside `bm13xx`, not inside it.** It shares the
+  CRC code and the board peripherals (`BoardPeripherals`, the reset line
+  and voltage regulator traits). Its frames have no `0x55 0xAA`
+  preamble, its responses are seven bytes, and on the S9 every frame
+  goes through the FPGA's command and work queues rather than a serial
+  port, so the `bm13xx` codec and hash thread do not fit it. The chip
+  rolls neither versions nor midstates, so the job builder rolls them on
+  the host: each job carries up to four midstates, one per block
+  version, which is AsicBoost.
+
 - **The PIC is never written.** The Bitmain and Braiins OS sources both
   carry commands to erase and rewrite the PIC's program. This driver
   has no erase or write command at all, reads the factory data block
