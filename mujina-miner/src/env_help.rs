@@ -286,6 +286,12 @@ const GROUPS: &[EnvGroup] = &[
                 example: Some("/tmp/mujina-clocks"),
             },
             EnvVar {
+                name: "MUJINA_S9_TUNE_FACTORY",
+                summary: "Start each chip from the clock its factory test stored in the hashboard, when there are no saved clocks. 0 starts every chip at MUJINA_S9_FREQ_MHZ.",
+                default: Some("1"),
+                example: None,
+            },
+            EnvVar {
                 name: "MUJINA_S9_I2C",
                 summary: "I2C bus of the hashboards' voltage controllers.",
                 default: Some("/dev/i2c-0"),

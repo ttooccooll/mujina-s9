@@ -5,8 +5,9 @@
 //! leaves the rest idling below what they can do. The tuner moves each
 //! chip's clock on its own, from what that chip reports:
 //!
-//! - A chip whose cores all work returns good nonces at a rate set by its
-//!   clock and the ticket difficulty. Fewer than that, or too many nonces
+//! - A chip returns good nonces at a rate set by its clock, the ticket
+//!   difficulty and how many of its cores work (the factory test records
+//!   the bad ones in the PIC). Fewer than that, or too many nonces
 //!   that fail the ticket check, means it is clocked past what it can do,
 //!   and it steps down. The clock it failed at becomes its ceiling.
 //! - A chip that is clean steps up, one step at a time, up to its ceiling
@@ -36,8 +37,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::asic::bm1387::nominal_chain_hashrate;
 use crate::asic::bm1387::thread::ChipCounts;
+use crate::asic::bm1387::{CORES_PER_CHIP, nominal_chain_hashrate};
 
 /// How the tuner moves clocks.
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +110,8 @@ struct Chip {
     expected: f64,
     /// Clean judgements in a row while held at the ceiling.
     clean_at_ceiling: u32,
+    /// Share of the chip's cores that work, from the factory test.
+    working: f64,
 }
 
 /// Tunes the chips of one chain.
@@ -130,9 +133,20 @@ impl ChainTuner {
                 base: counts.get(i).copied().unwrap_or_default(),
                 expected: 0.0,
                 clean_at_ceiling: 0,
+                working: 1.0,
             })
             .collect();
         Self { settings, chips }
+    }
+
+    /// Lowers each chip's expected rate by the cores the factory test
+    /// found bad, so a chip with dead cores is not stepped down for them.
+    pub fn with_bad_cores(mut self, bad: &[u8]) -> Self {
+        for (chip, &bad) in self.chips.iter_mut().zip(bad) {
+            let bad = usize::from(bad).min(CORES_PER_CHIP);
+            chip.working = (CORES_PER_CHIP - bad) as f64 / CORES_PER_CHIP as f64;
+        }
+        self
     }
 
     pub fn clocks(&self) -> Vec<u64> {
@@ -142,6 +156,12 @@ impl ChainTuner {
     /// Each chip's highest clock to try, lowered when it fails.
     pub fn ceilings(&self) -> Vec<u64> {
         self.chips.iter().map(|c| c.ceiling).collect()
+    }
+
+    /// Good nonces chip `i` returns in `dt` from its working cores.
+    fn chip_expected(&self, i: usize, dt: Duration) -> f64 {
+        let chip = &self.chips[i];
+        self.expected_nonces(chip.clock, dt) * chip.working
     }
 
     /// Good nonces a chip at `clock` returns in `dt` with every core
@@ -162,7 +182,7 @@ impl ChainTuner {
         allow_up: bool,
     ) -> Option<Vec<u64>> {
         for i in 0..self.chips.len() {
-            let expected = self.expected_nonces(self.chips[i].clock, dt);
+            let expected = self.chip_expected(i, dt);
             self.chips[i].expected += expected;
         }
 
@@ -378,6 +398,28 @@ mod tests {
         }
         assert_eq!(tuner.clocks(), vec![700 * MHZ, limit_1]);
         assert_eq!(tuner.ceilings()[1], limit_1);
+    }
+
+    #[test]
+    fn bad_cores_lower_what_a_chip_owes() {
+        let start = 650 * MHZ;
+        // Chip 1 has 14 of its 114 cores dead from the factory.
+        let mut tuner = ChainTuner::new(settings(), &[start, start], &[ChipCounts::default(); 2])
+            .with_bad_cores(&[0, 14]);
+        // Chip 1 owes less, so it needs longer to be judged.
+        let dt = window(&tuner, start).mul_f64(1.2);
+        let full = tuner.expected_nonces(start, dt).round() as u64;
+        let counts = [
+            ChipCounts { good: full, bad: 0 },
+            ChipCounts {
+                good: full * 100 / 114,
+                bad: 0,
+            },
+        ];
+        // Without the factory data chip 1 would sit at 88 % and hold;
+        // with it, it is clean and steps up with chip 0.
+        let new = tuner.update(&counts, dt, true).unwrap();
+        assert_eq!(new, vec![662_500_000, 662_500_000]);
     }
 
     #[test]

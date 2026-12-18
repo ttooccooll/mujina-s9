@@ -169,6 +169,35 @@ impl FactoryData {
     }
 }
 
+/// Clock in MHz for each index of Bitmain's BM1387 frequency table
+/// (`freq_pll_1385` in bmminer's `driver-btm-c5.h`), which the `FREQ`
+/// block refers to.
+const BITMAIN_FREQ_MHZ: [u16; 114] = [
+    100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 404, 406, 408, 412, 416, 418,
+    420, 425, 429, 431, 433, 437, 441, 443, 445, 450, 454, 456, 458, 462, 466, 468, 470, 475, 479,
+    481, 483, 487, 491, 493, 495, 500, 504, 506, 508, 512, 516, 518, 520, 525, 529, 531, 533, 537,
+    543, 550, 556, 562, 568, 575, 581, 587, 593, 600, 606, 612, 618, 625, 631, 637, 643, 650, 656,
+    662, 668, 675, 681, 687, 693, 700, 706, 712, 718, 725, 731, 737, 743, 750, 756, 762, 768, 775,
+    781, 787, 793, 800, 825, 850, 875, 900, 925, 950, 975, 1000, 1025, 1050, 1075, 1100, 1125,
+    1150, 1175,
+];
+
+impl FactoryData {
+    /// Each chip's factory clock in Hz, or `None` when the block is
+    /// absent or names an index past the end of Bitmain's table.
+    pub fn chip_clocks_hz(&self) -> Option<Vec<u64>> {
+        self.frequency_index
+            .as_ref()?
+            .iter()
+            .map(|&i| {
+                BITMAIN_FREQ_MHZ
+                    .get(usize::from(i))
+                    .map(|&mhz| u64::from(mhz) * 1_000_000)
+            })
+            .collect()
+    }
+}
+
 /// An I2C bus shared by all three controllers.
 pub type SharedI2c = Arc<Mutex<Box<dyn I2c>>>;
 
@@ -830,12 +859,29 @@ mod tests {
 
         let mut pic = S9Pic::new(bus, 6, PicTiming::default());
         let factory = pic.start().await.unwrap();
-        let bad = factory.bad_cores.unwrap();
+        let bad = factory.bad_cores.clone().unwrap();
         assert_eq!(&bad[..2], &[2, 1]);
-        let freq = factory.frequency_index.unwrap();
+        let freq = factory.frequency_index.clone().unwrap();
         assert_eq!(freq.len(), 63);
         assert_eq!(&freq[..3], &[18, 19, 20]);
+        let clocks = factory.chip_clocks_hz().unwrap();
+        assert_eq!(&clocks[..3], &[418_000_000, 420_000_000, 425_000_000]);
         assert_eq!(fake.lock().unwrap().flash_writes, 0);
+    }
+
+    #[test]
+    fn factory_clocks_reject_unknown_indexes() {
+        let mut factory = FactoryData {
+            frequency_index: Some(vec![74, 82, 98]),
+            ..Default::default()
+        };
+        assert_eq!(
+            factory.chip_clocks_hz().unwrap(),
+            vec![650_000_000, 700_000_000, 800_000_000]
+        );
+        factory.frequency_index = Some(vec![74, 200]);
+        assert_eq!(factory.chip_clocks_hz(), None);
+        assert_eq!(FactoryData::default().chip_clocks_hz(), None);
     }
 
     #[tokio::test(start_paused = true)]

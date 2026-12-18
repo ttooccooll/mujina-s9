@@ -117,6 +117,7 @@ runs it.
 | `MUJINA_S9_TUNE_MAX_MHZ` | `750` | Highest clock the tuner gives a chip. |
 | `MUJINA_S9_TUNE_STEP_MHZ` | `12.5` | One tuning step. |
 | `MUJINA_S9_TUNE_FILE` | unset | Keeps tuned clocks between runs. |
+| `MUJINA_S9_TUNE_FACTORY` | `1` | Start tuning from each chip's factory clock. |
 | `MUJINA_S9_I2C` | `/dev/i2c-0` | I2C bus of the voltage controllers. |
 | `MUJINA_S9_GPIO_ROOT` | `/sys/class/gpio` | Root of the sysfs GPIO tree. |
 
@@ -176,11 +177,19 @@ No two BM1387 chips are the same. One clock for a whole board has to suit
 its weakest chip, which leaves most of the others below what they can
 do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
 
-- A chip whose cores all work returns good nonces at a rate set by its
-  clock and the ticket difficulty, about a quarter of a nonce a second at
-  650 MHz and difficulty 64. Fewer than 85 % of that, or more than 2 % of
-  its nonces failing the ticket check, steps it down 12.5 MHz, and the
-  clock it failed at becomes its ceiling.
+- Tuning starts from each chip's own factory clock. Bitmain's factory
+  test stores a clock for every chip, and its count of bad cores, in the
+  hashboard's PIC; Bitmain's own firmware runs each chip at that clock. Mujina reads both (reading only) and
+  starts each chip there, within the tuning limits, instead of starting
+  them all at 650 MHz.
+- A chip returns good nonces at a rate set by its clock, the ticket
+  difficulty and how many of its cores work: about a quarter of a nonce a
+  second at 650 MHz and difficulty 64 with all 114 cores. A chip the
+  factory found with dead cores is expected to return that much less, so
+  it is not stepped down for them.
+- Fewer than 85 % of the expected rate, or more than 2 % of its nonces
+  failing the ticket check, steps a chip down 12.5 MHz, and the clock it
+  failed at becomes its ceiling.
 - A clean chip, over 93 % of the expected rate with under 0.5 % errors,
   steps up one step, up to its ceiling and `MUJINA_S9_TUNE_MAX_MHZ`.
 - A chip is judged only once it should have returned 400 nonces. At that
@@ -191,8 +200,8 @@ do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
   (no work from the pool, a stalled link), not the chips, and nothing
   moves.
 - After twelve clean judgements in a row at its ceiling, a chip may try
-  one step above it again, so one unlucky window or a hot afternoon does not
-  cap a chip for good.
+  one step above it again, so one unlucky window or a hot afternoon does
+  not cap a chip for good.
 - Step-ups wait while the fans run at 90 % or more, or the hottest chip
   is within 5 °C of the hot mark.
 

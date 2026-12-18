@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::config::S9Config;
 use self::fans::{Decision, FanControl, FanPid, Reading};
-use self::tuner::{ChainTuner, SavedClocks};
+use self::tuner::{ChainTuner, SavedClocks, TuneSettings};
 use super::{BackplaneConnector, BoardInfo, VirtualBoardDescriptor};
 use crate::api_client::types::{
     BoardTelemetry, Fan, PowerMeasurement, TemperatureSensor, ThreadTelemetry,
@@ -39,7 +39,9 @@ use crate::asic::bm1387::fpga::{ChainWindows, FpgaChain, Mmio};
 use crate::asic::bm1387::sensor::BoardTemperature;
 use crate::asic::bm1387::thread::{Bm1387Thread, ChainControl, ChipStats};
 use crate::asic::hash_thread::{HashThread, HashThreadStatus};
-use crate::peripheral::s9_pic::{PicRegulator, PicTiming, S9Pic, SharedI2c, SharedPic};
+use crate::peripheral::s9_pic::{
+    FactoryData, PicRegulator, PicTiming, S9Pic, SharedI2c, SharedPic,
+};
 
 use crate::tracing::prelude::*;
 use crate::types::Temperature;
@@ -199,6 +201,18 @@ impl ResetLine for GpioReset {
     }
 }
 
+/// Each chip's factory clock, kept within the tuner's limits, as the
+/// place to start tuning from.
+fn factory_start(factory: &FactoryData, tune: &TuneSettings) -> Option<Vec<u64>> {
+    let clocks = factory.chip_clocks_hz()?;
+    Some(
+        clocks
+            .iter()
+            .map(|&hz| hz.clamp(tune.min_hz, tune.max_hz))
+            .collect(),
+    )
+}
+
 /// Builds the board from its parts: starts each voltage controller, makes
 /// a hash thread per chain that started, and sets the monitor going.
 pub async fn create_board<M: Mmio + 'static>(
@@ -226,18 +240,19 @@ pub async fn create_board<M: Mmio + 'static>(
 
     for part in parts.chains {
         let mut pic = S9Pic::new(parts.pic_bus.clone(), part.index, timing.pic.clone());
-        match pic.start().await {
+        let factory = match pic.start().await {
             Ok(factory) => {
                 if let Some(bad) = &factory.bad_cores {
                     let total: u32 = bad.iter().map(|&b| u32::from(b)).sum();
                     info!(chain = part.index, bad_cores = total, "Factory test data");
                 }
+                factory
             }
             Err(e) => {
                 error!(chain = part.index, error = %e, "Voltage controller did not start; chain left off");
                 continue;
             }
-        }
+        };
         let pic: SharedPic = Arc::new(Mutex::new(pic));
 
         let peripherals = BoardPeripherals {
@@ -249,6 +264,17 @@ pub async fn create_board<M: Mmio + 'static>(
         let mut settings = config.chain.clone();
         if let Some(clocks) = saved.get(&part.index) {
             settings.chip_frequency_hz = clocks.clone();
+        } else if let Some(tune) = &config.tune
+            && config.tune_from_factory
+            && let Some(clocks) = factory_start(&factory, tune)
+        {
+            let mean = clocks.iter().sum::<u64>() / clocks.len().max(1) as u64;
+            info!(
+                chain = part.index,
+                mean_mhz = mean / 1_000_000,
+                "Starting from the factory clocks"
+            );
+            settings.chip_frequency_hz = clocks;
         }
         let thread = Bm1387Thread::new(
             name.clone(),
@@ -266,6 +292,7 @@ pub async fn create_board<M: Mmio + 'static>(
             control: thread.control(),
             chip_stats: thread.chip_stats(),
             tuner: None,
+            bad_cores: factory.bad_cores,
             last_tuned: None,
             last: None,
             heartbeat_misses: 0,
@@ -325,6 +352,8 @@ struct ChainWatch {
     control: ChainControl,
     chip_stats: ChipStats,
     tuner: Option<ChainTuner>,
+    /// Bad cores per chip from the factory test, for the tuner.
+    bad_cores: Option<Vec<u8>>,
     last_tuned: Option<Instant>,
     /// The last good reading and when it came.
     last: Option<(Instant, BoardTemperature)>,
@@ -491,7 +520,11 @@ impl Monitor {
             }
             let counts = chain.chip_stats.read().unwrap().clone();
             let Some(tuner) = chain.tuner.as_mut() else {
-                chain.tuner = Some(ChainTuner::new(settings.clone(), &clocks, &counts));
+                let mut tuner = ChainTuner::new(settings.clone(), &clocks, &counts);
+                if let Some(bad) = &chain.bad_cores {
+                    tuner = tuner.with_bad_cores(bad);
+                }
+                chain.tuner = Some(tuner);
                 chain.last_tuned = Some(now);
                 continue;
             };
@@ -896,6 +929,25 @@ mod tests {
 
         rig.connector.shutdown.take().unwrap().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tuning_starts_from_factory_clocks_within_limits() {
+        let tune = tuner::TuneSettings {
+            min_hz: 600_000_000,
+            max_hz: 700_000_000,
+            ..tuner::TuneSettings::default()
+        };
+        // Bitmain table indexes for 675, 800 and 518 MHz.
+        let factory = FactoryData {
+            frequency_index: Some(vec![78, 98, 50]),
+            ..Default::default()
+        };
+        assert_eq!(
+            factory_start(&factory, &tune),
+            Some(vec![675_000_000, 700_000_000, 600_000_000])
+        );
+        assert_eq!(factory_start(&FactoryData::default(), &tune), None);
     }
 
     #[tokio::test]

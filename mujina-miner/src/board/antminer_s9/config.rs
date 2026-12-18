@@ -28,6 +28,9 @@ pub struct S9Config {
     pub tune: Option<TuneSettings>,
     /// Where tuned clocks are kept between runs.
     pub tune_file: Option<PathBuf>,
+    /// Start tuning each chip from the clock its factory test recorded in
+    /// the PIC, when there are no saved clocks.
+    pub tune_from_factory: bool,
 }
 
 impl Default for S9Config {
@@ -41,6 +44,7 @@ impl Default for S9Config {
             gpio_root: PathBuf::from("/sys/class/gpio"),
             tune: None,
             tune_file: None,
+            tune_from_factory: true,
         }
     }
 }
@@ -173,6 +177,9 @@ impl S9Config {
         if let Some(path) = get("MUJINA_S9_TUNE_FILE") {
             config.tune_file = Some(path.into());
         }
+        if let Some(v) = get("MUJINA_S9_TUNE_FACTORY") {
+            config.tune_from_factory = !matches!(v.trim(), "0" | "false" | "no");
+        }
 
         if let Some(path) = get("MUJINA_S9_I2C") {
             config.i2c_bus = path.into();
@@ -257,6 +264,12 @@ mod tests {
         assert_eq!(t.step_hz, 6_250_000);
         assert_eq!(t.ticket_difficulty, 16);
         assert_eq!(c.tune_file, Some(PathBuf::from("/tmp/clocks")));
+        assert!(c.tune_from_factory);
+        assert!(
+            !config(&[("MUJINA_S9_TUNE_FACTORY", "0")])
+                .unwrap()
+                .tune_from_factory
+        );
         assert!(config(&[("MUJINA_S9_TUNE", "1"), ("MUJINA_S9_TUNE_MIN_MHZ", "800")]).is_err());
     }
 
