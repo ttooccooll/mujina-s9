@@ -59,8 +59,15 @@ section "Stock miner"
 ps | grep -E 'bosminer|bmminer|cgminer' | grep -v grep
 ls /etc/init.d/ 2>/dev/null | grep -E 'bosminer|bmminer|cgminer|miner'
 
+# Some busybox builds of nc have no -w. The API closes the connection
+# after its reply, so plain nc ends by itself there.
+if nc -h 2>&1 | grep -q -- '-w'; then
+    nc_api() { nc -w 3 127.0.0.1 4028; }
+else
+    nc_api() { nc 127.0.0.1 4028; }
+fi
 api() {
-    printf '{"command":"%s"}' "$1" | nc -w 3 127.0.0.1 4028 2>/dev/null | tr -d '\000'
+    printf '{"command":"%s"}' "$1" | nc_api 2>/dev/null | tr -d '\000'
     echo
 }
 for cmd in summary devs temps fans tunerstatus; do
