@@ -162,12 +162,32 @@ The code is in three places:
 
 ### Bring-up
 
-Each chain comes up the way Braiins OS brings it up:
+Each chain comes up much the way Braiins OS brings it up:
 
 1. Hold the chain in reset with its power off, then power it at 9.4 V.
 2. Start the FPGA block, release reset and give the chips four seconds.
 3. Count the chips and give each an address, in chain order.
-4. Set the PLL, then move chips and FPGA from 115740 baud to 1.5625 Mbaud.
+4. Move chips and FPGA from 115740 baud to 1.5625 Mbaud, and check that
+   every chip still answers.
+5. Raise the clock from 300 MHz to its target in steps of 25 MHz or
+   less, 20 ms apart, and check again that every chip answers.
+6. Set the ticket mask, then send one job per core to open the cores.
+7. Drop to the mining voltage.
+
+If a check finds chips missing, the chain is power cycled and brought up
+again, three tries in all.
+
+The order of steps 4 and 5 matters. The first version wrote the 650 MHz
+PLL value and then, straight after it, the new link speed. A chip still
+re-locking its PLL could miss the link change; it stayed at 115740 baud
+and went silent, and so did every chip behind it on the chain, since
+commands and replies pass from chip to chip. On a live S9i this lost
+chips 61 and 62 of one board at 650 MHz, and whole boards at 600 and
+483 MHz, every time. The FPGA's bad-CRC counter stayed at zero, so the
+replies were missing, not garbled. The chips' link speed comes from
+their 25 MHz oscillator, not the PLL, so changing it first at the reset
+clock is safe, and stock bosminer also starts its chips at a low clock
+(336 MHz) and raises it later.
 
 The s9-io 1.0.2 core that Braiins OS 21.04 loads runs at 100 MHz, not
 the 50 MHz older Braiins OS sources give. Its UART divides that by 8, so
@@ -175,8 +195,6 @@ the divisor is 107 at 115740 baud and 7 at 1.5625 Mbaud, and `WORK_TIME`
 counts at 100 MHz. With the 50 MHz divisors the core talks at twice the
 chips' speed and no chip answers; both figures were checked against the
 registers bosminer set on a running S9.
-5. Set the ticket mask, then send one job per core to open the cores.
-6. Drop to the mining voltage.
 
 The PIC is started first. The driver resets it, reads its factory data
 block (read only), jumps from its loader to its application and checks

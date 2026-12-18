@@ -740,6 +740,7 @@ pub mod fake {
                     continue;
                 }
                 frame.push(crc5(&frame));
+                self.sim.link_baud = Some(UART_CLK_HZ / (self.baud + 1));
                 self.sim.receive(&frame);
                 self.route_responses();
             }

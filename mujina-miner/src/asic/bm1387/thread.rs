@@ -337,6 +337,20 @@ const SENSOR_PROBE_TRIES: u32 = 3;
 /// After [`SENSOR_PROBE_TRIES`], probe once every this many intervals.
 const SENSOR_RETRY_EVERY: u32 = 6;
 
+/// Tries at bringing a chain up, each from a power cycle, before giving up.
+const BRING_UP_TRIES: u32 = 3;
+
+/// Clock the bring-up ramp starts from: stock bosminer starts its chips at
+/// 336 MHz.
+const PLL_RAMP_START_HZ: u64 = 300_000_000;
+
+/// Largest clock step of the bring-up ramp.
+const PLL_RAMP_STEP_HZ: u64 = 25_000_000;
+
+/// Wait after a PLL write before the next command. Bitmain's cgminer
+/// waits 10 ms after each chip's PLL write.
+const PLL_SETTLE: Duration = Duration::from_millis(20);
+
 /// Why a sensor probe found nothing.
 #[derive(Debug)]
 enum ProbeError {
@@ -567,7 +581,23 @@ impl<M: Mmio> Actor<M> {
         self.status.write().unwrap().is_active = active;
     }
 
+    /// Brings the chain up, power cycling it and starting over when a
+    /// try leaves chips that no longer answer.
     async fn bring_up(&mut self) -> Result<()> {
+        let mut attempt = 1;
+        loop {
+            match self.bring_up_once().await {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt < BRING_UP_TRIES => {
+                    warn!(chain = %self.name, attempt, error = %e, "Bring-up failed, starting over");
+                    attempt += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    async fn bring_up_once(&mut self) -> Result<()> {
         let s = self.settings.clone();
         info!(chain = %self.name, "Bringing up chain");
 
@@ -596,15 +626,26 @@ impl<M: Mmio> Actor<M> {
         time::sleep(s.power_delay * 4).await;
 
         self.enumerate().await?;
-        self.set_pll(s.frequency_hz)?;
+
+        // Change the link speed while the chips still run at their reset
+        // clock, and only then raise the clock, in steps. A chip busy
+        // re-locking its PLL can miss a command: when the PLL write and
+        // the link change went out back to back, a chip that missed the
+        // second stayed at the slow link and went silent, and so did
+        // every chip behind it. Stock bosminer also sets a low clock, then
+        // the link, and raises the clock later.
+        self.set_baud(s.baud).await?;
+        self.check_chips("after the link speed change").await?;
+        self.ramp_pll(s.frequency_hz).await?;
         if !s.chip_frequency_hz.is_empty() {
             let mut clocks = self.clocks.read().unwrap().clone();
             for (clock, &hz) in clocks.iter_mut().zip(&s.chip_frequency_hz) {
                 *clock = hz;
             }
             self.apply_clocks(&clocks)?;
+            time::sleep(self.pll_settle()).await;
         }
-        self.set_baud(s.baud).await?;
+        self.check_chips("after setting the clock").await?;
 
         let mask = TicketMask::new(s.ticket_difficulty).ok_or_else(|| {
             anyhow!(
@@ -696,9 +737,47 @@ impl<M: Mmio> Actor<M> {
         Ok(replies)
     }
 
-    fn set_pll(&mut self, hz: u64) -> Result<()> {
+    /// Broadcast read of every chip's address register: fails unless all
+    /// the chips found by `enumerate` still answer.
+    async fn check_chips(&mut self, stage: &str) -> Result<()> {
+        self.fpga.send_command(&Command::ReadRegister {
+            destination: Destination::All,
+            register: CHIP_ADDRESS,
+        })?;
+        let answered = self.collect_replies().await?.len();
+        if answered < self.chips {
+            bail!("{answered} of {} chips answer {stage}", self.chips);
+        }
+        debug!(chain = %self.name, chips = answered, stage, "All chips answer");
+        Ok(())
+    }
+
+    /// Time a chip's PLL gets to lock before the next command.
+    fn pll_settle(&self) -> Duration {
+        PLL_SETTLE.min(self.settings.power_delay)
+    }
+
+    /// Raises every chip's clock to `hz` from a low start, a step at a
+    /// time, waiting for the PLLs to lock after each step.
+    async fn ramp_pll(&mut self, hz: u64) -> Result<()> {
+        let mut step = hz.min(PLL_RAMP_START_HZ);
+        loop {
+            self.set_pll(step, step == hz)?;
+            time::sleep(self.pll_settle()).await;
+            if step == hz {
+                return Ok(());
+            }
+            step = (step + PLL_RAMP_STEP_HZ).min(hz);
+        }
+    }
+
+    fn set_pll(&mut self, hz: u64, last: bool) -> Result<()> {
         let pll = Pll::for_frequency(hz).ok_or_else(|| anyhow!("no PLL setting for {hz} Hz"))?;
-        info!(chain = %self.name, requested = hz, actual = pll.frequency_hz(), "Setting PLL");
+        if last {
+            info!(chain = %self.name, requested = hz, actual = pll.frequency_hz(), "Setting PLL");
+        } else {
+            debug!(chain = %self.name, mhz = pll.frequency_hz() / 1_000_000, "Raising PLL");
+        }
         self.fpga.send_command(&Command::WriteRegister {
             destination: Destination::All,
             register: PLL_PARAMETER,
@@ -809,6 +888,10 @@ impl<M: Mmio> Actor<M> {
         while !self.fpga.commands_sent() && Instant::now() < deadline {
             time::sleep(Duration::from_millis(1)).await;
         }
+        // An empty FIFO only says the last word left the FIFO, not that
+        // its bytes have left the wire. Nine bytes at 115,740 baud take
+        // under a millisecond.
+        time::sleep(Duration::from_millis(2)).await;
         let actual = MiscControl::baud_rate(misc.baud_divisor);
         let (div, _) = fpga::baud_divisor(actual);
         self.fpga.set_baud_divisor(div);
@@ -1181,11 +1264,13 @@ mod tests {
     #[derive(Default)]
     struct Log(Mutex<Vec<String>>);
 
-    struct FakeReset(Arc<Log>);
+    /// Holding the chips in reset puts them back to their reset state.
+    struct FakeReset(Arc<Log>, FakeFpga);
     #[async_trait]
     impl ResetLine for FakeReset {
         async fn assert(&mut self) -> Result<()> {
             self.0.0.lock().unwrap().push("reset".into());
+            self.1.state().sim.reset();
             Ok(())
         }
         async fn release(&mut self) -> Result<()> {
@@ -1242,7 +1327,7 @@ mod tests {
         fake.state().job_period = Some(Duration::from_micros(100));
         let log = Arc::new(Log::default());
         let peripherals = BoardPeripherals {
-            reset_line: Box::new(FakeReset(log.clone())),
+            reset_line: Box::new(FakeReset(log.clone(), fake.clone())),
             voltage_regulator: Box::new(FakeRegulator(log.clone(), Voltage::from_mv(0), false)),
         };
         let fpga = FpgaChain::new(fake.windows(), settings.midstates);
@@ -1291,6 +1376,87 @@ mod tests {
         assert!(at("9400mV") < at("on"));
         assert!(at("on") < at("release"));
         assert!(at("release") < at("8800mV"));
+    }
+
+    #[tokio::test]
+    async fn changes_the_link_speed_before_raising_the_clock() {
+        let (mut thread, fake, _log, _shutdown) = thread(3, settings(3));
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+
+        let s = fake.state();
+        let writes = &s.sim.broadcast_writes;
+        let baud_change = writes.iter().position(|&(r, _)| r == MISC_CONTROL).unwrap();
+        let plls: Vec<(usize, u64)> = writes
+            .iter()
+            .enumerate()
+            .filter(|(_, (r, _))| *r == PLL_PARAMETER)
+            .map(|(i, &(_, v))| (i, Pll::from_register(v).frequency_hz()))
+            .collect();
+        assert!(plls.iter().all(|&(i, _)| i > baud_change));
+        // From a low clock up to 650 MHz in small steps.
+        assert!(plls[0].1 <= PLL_RAMP_START_HZ);
+        assert_eq!(
+            plls.last().unwrap().1,
+            Pll::for_frequency(650_000_000).unwrap().frequency_hz()
+        );
+        for pair in plls.windows(2) {
+            assert!(pair[1].1 > pair[0].1);
+            assert!(pair[1].1 - pair[0].1 <= PLL_RAMP_STEP_HZ + 1_000_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn chips_that_miss_the_link_change_send_the_chain_back_through_reset() {
+        let (mut thread, fake, log, _shutdown) = thread(4, settings(4));
+        {
+            let mut s = fake.state();
+            s.sim.baud_change_misses = 1;
+            s.sim.miss_baud_change_from = 2;
+        }
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+
+        let s = fake.state();
+        for i in 0..4 {
+            let misc = MiscControl::from_register(s.sim.register(i, MISC_CONTROL).unwrap());
+            assert_eq!(MiscControl::baud_rate(misc.baud_divisor), 1_562_500);
+        }
+        drop(s);
+        let releases = log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "release")
+            .count();
+        assert_eq!(releases, 2, "one failed bring-up, then a good one");
+    }
+
+    #[tokio::test]
+    async fn a_chain_that_keeps_losing_chips_fails_after_a_few_tries() {
+        let (mut thread, fake, log, _shutdown) = thread(4, settings(4));
+        {
+            let mut s = fake.state();
+            s.sim.baud_change_misses = u32::MAX;
+            s.sim.miss_baud_change_from = 3;
+        }
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        let error = thread.update_task(task).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("3 of 4 chips answer after the link speed change"),
+            "{error}"
+        );
+        let releases = log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "release")
+            .count();
+        assert_eq!(releases, BRING_UP_TRIES as usize);
     }
 
     #[tokio::test]

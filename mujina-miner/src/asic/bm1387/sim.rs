@@ -73,6 +73,17 @@ pub struct SimChain {
     /// Reads of one chip's register to leave unanswered, as when a reply
     /// is lost on the link.
     pub deaf_reads: u32,
+    /// Baud the core talks at, when the test harness sets it. A frame
+    /// reaches a chip only through the chips before it, so only the
+    /// chips up to the first one at another baud hear it or answer.
+    pub link_baud: Option<u32>,
+    /// Broadcast link speed changes that the chips from
+    /// [`Self::miss_baud_change_from`] on miss, as a chip busy re-locking
+    /// its PLL can.
+    pub baud_change_misses: u32,
+    pub miss_baud_change_from: usize,
+    /// Broadcast register writes, oldest first, for tests to check order.
+    pub broadcast_writes: Vec<(u8, u32)>,
 }
 
 impl SimChain {
@@ -85,7 +96,41 @@ impl SimChain {
             jobs_received: 0,
             bad_frames: 0,
             deaf_reads: 0,
+            link_baud: None,
+            baud_change_misses: 0,
+            miss_baud_change_from: 0,
+            broadcast_writes: Vec::new(),
         }
+    }
+
+    /// Puts every chip back to its reset state: no address, no registers
+    /// written, the reset link speed. I2C devices stay attached.
+    pub fn reset(&mut self) {
+        for chip in &mut self.chips {
+            chip.address = None;
+            chip.registers.clear();
+        }
+        self.responses.clear();
+    }
+
+    fn chip_baud(&self, index: usize) -> u32 {
+        let divisor = self.chips[index]
+            .registers
+            .get(&MISC_CONTROL)
+            .map(|&value| MiscControl::from_register(value).baud_divisor)
+            .unwrap_or(MiscControl::RESET_BAUD_DIVISOR);
+        MiscControl::baud_rate(divisor)
+    }
+
+    /// Chips the core can reach: all of them, up to the first at a baud
+    /// more than 5% from the core's.
+    fn reachable(&self) -> usize {
+        let Some(link) = self.link_baud else {
+            return self.chips.len();
+        };
+        (0..self.chips.len())
+            .position(|i| self.chip_baud(i).abs_diff(link) * 20 > link)
+            .unwrap_or(self.chips.len())
     }
 
     pub fn chip_count(&self) -> usize {
@@ -177,7 +222,19 @@ impl SimChain {
             // Write register.
             0x8 if frame.len() == 9 => {
                 let value = u32::from_be_bytes([frame[4], frame[5], frame[6], frame[7]]);
-                let targets: Vec<usize> = self.targets(broadcast, address).collect();
+                let mut targets: Vec<usize> = self.targets(broadcast, address).collect();
+                if broadcast {
+                    self.broadcast_writes.push((register, value));
+                }
+                if broadcast
+                    && register == MISC_CONTROL
+                    && self.baud_change_misses > 0
+                    && MiscControl::baud_rate(MiscControl::from_register(value).baud_divisor)
+                        != self.baud()
+                {
+                    self.baud_change_misses -= 1;
+                    targets.retain(|&i| i < self.miss_baud_change_from);
+                }
                 for i in targets {
                     if register == GENERAL_I2C_COMMAND {
                         self.i2c_command(i, value);
@@ -191,9 +248,11 @@ impl SimChain {
     }
 
     fn targets(&self, broadcast: bool, address: u8) -> impl Iterator<Item = usize> + '_ {
+        let reachable = self.reachable();
         self.chips
             .iter()
             .enumerate()
+            .take(reachable)
             .filter(move |(_, chip)| broadcast || chip.address == Some(address))
             .map(|(i, _)| i)
     }
