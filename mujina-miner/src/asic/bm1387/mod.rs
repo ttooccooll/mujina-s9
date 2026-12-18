@@ -18,6 +18,7 @@ pub mod fpga;
 pub mod register;
 pub mod response;
 pub mod sim;
+pub mod thread;
 pub mod work;
 
 pub use command::{ChipAddress, Command, Destination};

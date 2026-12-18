@@ -404,6 +404,49 @@ impl<M: Mmio> FpgaChain<M> {
         Ok(())
     }
 
+    /// Queues one of the jobs Braiins OS sends at bring-up, one per core,
+    /// before lowering the voltage: all-zero midstates with nBits and the
+    /// merkle tail all ones. Bitmain's firmware does the same and calls it
+    /// "open core". Nonces from these jobs carry no meaning.
+    pub fn send_open_core_job(&mut self, work_id: u16) {
+        let id = ext_work_id(work_id, 0, self.midstates);
+        let words = [id as u32, u32::MAX, 0, u32::MAX]
+            .into_iter()
+            .chain(std::iter::repeat_n(0, 8 * self.midstates.count()));
+        for word in words {
+            self.w.work_tx.write32(regs::work_tx::FIFO, word);
+        }
+    }
+
+    /// Words one job takes in the job FIFO.
+    pub fn job_words(&self) -> u32 {
+        4 + 8 * self.midstates.count() as u32
+    }
+
+    /// Sets how many jobs may wait in the FIFO before
+    /// [`has_room_for_job`](Self::has_room_for_job) says no.
+    ///
+    /// Braiins OS lets the FIFO fill to 2048 minus 200 words, about 51
+    /// four-midstate jobs or 150 ms of work at 650 MHz. Every queued job
+    /// is wasted when the pool sends a new block, so a shorter queue means
+    /// fewer stale shares, as long as the host refills it in time.
+    pub fn set_job_queue_depth(&mut self, jobs: u32) {
+        let words = (jobs.max(2) * self.job_words()).min(regs::work_tx::IRQ_THRESHOLD);
+        self.w.work_tx.write32(regs::work_tx::IRQ_THR, words);
+    }
+
+    /// Drops every job still waiting in the FIFO, so new work starts with
+    /// the next job period instead of after the queue drains.
+    pub fn flush_jobs(&mut self) {
+        self.w.work_tx.write32(
+            regs::work_tx::CTRL,
+            regs::work_tx::CTRL_RST_TX | regs::work_tx::CTRL_IRQ_EN,
+        );
+        self.w
+            .work_tx
+            .write32(regs::work_tx::CTRL, regs::work_tx::CTRL_IRQ_EN);
+    }
+
     /// Extended id of the last job the core sent to the chips.
     pub fn last_sent_ext_id(&mut self) -> u32 {
         self.w.work_tx.read32(regs::work_tx::LAST_ID)
@@ -602,6 +645,7 @@ pub mod fake {
 
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex, MutexGuard};
+    use std::time::{Duration, Instant};
 
     use super::super::response::{RESPONSE_LEN, Response};
     use super::super::sim::SimChain;
@@ -632,9 +676,17 @@ pub mod fake {
         pub jobs_sent: u64,
         /// Jobs written while the core was disabled, dropped.
         pub jobs_dropped: u64,
+        /// Time between jobs in place of `WORK_TIME`, to run tests faster
+        /// than real chips.
+        pub job_period: Option<Duration>,
         cmd_tx: Vec<u8>,
         cmd_rx: VecDeque<u32>,
         work_tx: Vec<u32>,
+        /// Whole jobs waiting for their turn, as wire frames with their
+        /// extended ids and size in FIFO words.
+        queue: VecDeque<(u16, Vec<u8>, u32)>,
+        /// When the job at the head of the queue started.
+        last_job: Instant,
         work_rx: VecDeque<u32>,
         /// Extended ids of recent jobs, newest last.
         recent_ids: VecDeque<u16>,
@@ -682,6 +734,7 @@ pub mod fake {
                 return;
             }
             let words: Vec<u32> = self.work_tx.drain(..).collect();
+            let size = words.len() as u32;
             let ext = words[0] as u16;
             let len = 20 + 32 * count + 2;
             let mut frame = Vec::with_capacity(len);
@@ -696,14 +749,44 @@ pub mod fake {
             let crc = crc16(&frame);
             frame.extend_from_slice(&crc.to_be_bytes());
 
-            self.recent_ids.push_back(ext);
-            if self.recent_ids.len() > 128 {
-                self.recent_ids.pop_front();
+            if self.queue.is_empty() {
+                self.last_job = Instant::now();
             }
-            self.last_id = ext as u32;
-            self.jobs_sent += 1;
-            self.sim.receive(&frame);
-            self.route_responses();
+            self.queue.push_back((ext, frame, size));
+            self.run_due_jobs();
+        }
+
+        /// Hands the chain every job whose turn has come. With `WORK_TIME`
+        /// unset, jobs go out as soon as they are written.
+        fn run_due_jobs(&mut self) {
+            if !self.enabled() {
+                return;
+            }
+            let period = self
+                .job_period
+                .unwrap_or(Duration::from_nanos(self.work_time as u64 * 20));
+            while !self.queue.is_empty() {
+                if !period.is_zero() {
+                    if self.last_job.elapsed() < period {
+                        return;
+                    }
+                    self.last_job += period;
+                }
+                let (ext, frame, _) = self.queue.pop_front().unwrap();
+                self.recent_ids.push_back(ext);
+                if self.recent_ids.len() > 128 {
+                    self.recent_ids.pop_front();
+                }
+                self.last_id = ext as u32;
+                self.jobs_sent += 1;
+                self.sim.receive(&frame);
+                self.route_responses();
+            }
+            self.last_job = Instant::now();
+        }
+
+        fn queued_words(&self) -> u32 {
+            self.queue.iter().map(|(_, _, size)| size).sum::<u32>() + self.work_tx.len() as u32
         }
 
         fn route_responses(&mut self) {
@@ -761,9 +844,12 @@ pub mod fake {
                     job_room: true,
                     jobs_sent: 0,
                     jobs_dropped: 0,
+                    job_period: None,
                     cmd_tx: Vec::new(),
                     cmd_rx: VecDeque::new(),
                     work_tx: Vec::new(),
+                    queue: VecDeque::new(),
+                    last_job: Instant::now(),
                     work_rx: VecDeque::new(),
                     recent_ids: VecDeque::new(),
                     last_id: 0,
@@ -798,6 +884,7 @@ pub mod fake {
     impl Mmio for FakeWindow {
         fn read32(&mut self, offset: usize) -> u32 {
             let mut s = self.state.lock().unwrap();
+            s.run_due_jobs();
             match (self.kind, offset) {
                 (Window::Common, regs::common::VERSION) => s.version,
                 (Window::Common, regs::common::BUILD_ID) => s.build_id,
@@ -822,8 +909,12 @@ pub mod fake {
                     }
                 }
                 (Window::WorkTx, regs::work_tx::STAT) => {
-                    let mut stat = regs::work_tx::STAT_TX_EMPTY;
-                    if s.job_room {
+                    let mut stat = 0;
+                    let queued = s.queued_words();
+                    if queued == 0 {
+                        stat |= regs::work_tx::STAT_TX_EMPTY;
+                    }
+                    if s.job_room && queued < s.irq_thr {
                         stat |= regs::work_tx::STAT_IRQ_PEND;
                     }
                     stat
@@ -863,6 +954,7 @@ pub mod fake {
                 (Window::WorkTx, regs::work_tx::CTRL) => {
                     if value & regs::work_tx::CTRL_RST_TX != 0 {
                         s.work_tx.clear();
+                        s.queue.clear();
                     }
                 }
                 (Window::WorkTx, regs::work_tx::IRQ_THR) => s.irq_thr = value,

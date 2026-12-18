@@ -252,6 +252,11 @@ impl WorkBuilder {
         self.midstates
     }
 
+    /// Extranonce behind the jobs being made now.
+    pub fn current_extranonce(&self) -> Option<Extranonce> {
+        self.extranonce
+    }
+
     /// Next job, or `None` once the task's search space is used up.
     pub fn next_work(&mut self) -> Option<Work> {
         let mask = self.template.version.gp_bits_mask();
