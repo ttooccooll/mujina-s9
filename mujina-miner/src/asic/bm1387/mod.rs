@@ -14,6 +14,7 @@
 //! through the chain simulator in [`sim`].
 
 pub mod command;
+pub mod fpga;
 pub mod register;
 pub mod response;
 pub mod sim;
