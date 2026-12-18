@@ -1,7 +1,7 @@
 # mujina-minerd for the Antminer S9: trial build
 
 Static armv7 musl build of `mujina-minerd`, made with `just build-s9`
-from the `s9` branch at a631025.
+from the `s9` branch at 6ae86fe.
 SHA256SUMS has its checksum.
 
 This build runs the FPGA core at its real 100 MHz clock, as Braiins OS
@@ -10,7 +10,18 @@ This build runs the FPGA core at its real 100 MHz clock, as Braiins OS
 build used 50 MHz figures, and no chip answered.
 
 It also keeps probing for a board's temperature sensor when the first
-probes go unanswered, rather than giving up after three.
+probes go unanswered, rather than giving up after three, and holds the fans at full speed
+while a full board has no temperature reading.
+
+For a long soak test, `DETACH=1` runs the trial on the miner under
+nohup, so it keeps going after the SSH connection closes. Stop it early
+with `ssh root@MINER 'kill $(cat /tmp/mujina-trial.pid)'`; the stock
+miner comes back either way.
+
+`scripts/sample.py MINER` records hashrate, temperatures and fans once
+a minute from mujina's API (run with `MUJINA_API_LISTEN=0.0.0.0`) or
+the stock miner's, and `scripts/chart.py` draws those files side by
+side.
 
 To try it on an S9 running Braiins OS, from a computer on the same
 network:
