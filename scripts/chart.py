@@ -55,7 +55,8 @@ def split(rows):
 
 def nice_step(span, target):
     raw = span / target
-    for step in (0.25, 0.5, 1, 2, 5, 10, 12, 24, 48, 100):
+    minutes = (1, 2, 5, 10, 15, 30)
+    for step in [m / 60 for m in minutes] + [1, 2, 5, 10, 12, 24, 48, 100]:
         if step >= raw:
             return step
     return raw
@@ -100,6 +101,13 @@ def main():
     ap.add_argument("--title", default="Antminer S9: Mujina against stock firmware")
     ap.add_argument("--label", action="append", help="one per file, in order")
     ap.add_argument(
+        "--settle",
+        type=float,
+        default=3,
+        help="minutes at the start of each run left out of its average "
+        "(default 3), while hashrate estimates settle",
+    )
+    ap.add_argument(
         "--smooth",
         type=int,
         help="samples in the hashrate average (default: about 1/150 of the run)",
@@ -128,8 +136,8 @@ def main():
     ]
     t_top = max(100, (int(max(temps or [0]) / 10) + 1) * 10)
 
-    hash_box = (LEFT, 190, W - RIGHT, 540)
-    temp_box = (LEFT, 610, W - RIGHT, 800)
+    hash_box = (LEFT, 215, W - RIGHT, 550)
+    temp_box = (LEFT, 640, W - RIGHT, 810)
 
     def x_of(h):
         return hash_box[0] + (hash_box[2] - hash_box[0]) * h / hours
@@ -171,7 +179,7 @@ def main():
                 f'text-anchor="end">{v}</text>'
             )
         svg.append(
-            f'<text x="{x1 - 14}" y="{y0 + 30}" fill="{MUTED}" font-size="18" '
+            f'<text x="{x1}" y="{y0 - 12}" fill="{MUTED}" font-size="18" '
             f'text-anchor="end">{unit}</text>'
         )
         h = 0.0
@@ -191,16 +199,18 @@ def main():
         )
         h += step
     svg.append(
-        f'<text x="{hash_box[0] + 14}" y="{hash_box[1] + 30}" fill="{TEXT}" '
+        f'<text x="{hash_box[0]}" y="{hash_box[1] - 12}" fill="{TEXT}" '
         f'font-size="20">Hashrate</text>'
     )
     svg.append(
-        f'<text x="{temp_box[0] + 14}" y="{temp_box[1] + 30}" fill="{TEXT}" '
+        f'<text x="{temp_box[0]}" y="{temp_box[1] - 12}" fill="{TEXT}" '
         f'font-size="20">Hottest chip in the machine</text>'
     )
 
     # Lines, and the figures for the legend.
     legend = []
+    settled_at = 0
+    shade_at = len(svg)
     for n, run in enumerate(runs):
         colour, light = COLOURS.get(run["fw"], ["#3fb950", "#7ee787"])
         rows = run["rows"]
@@ -239,9 +249,22 @@ def main():
         run["mean"] = None
 
         answered = [v for v in raw if v is not None]
-        mean = sum(answered) / len(answered) if answered else 0
         span = (rows[-1]["t"] - rows[0]["t"]) / 3600
+        # Mujina's estimate overshoots in its first minutes (18 to 21 TH/s
+        # on a 14 TH/s S9i), so the average leaves the start of each run
+        # out, when the run is long enough to spare it.
+        settle_h = a.settle / 60 if span >= 2 * a.settle / 60 else 0
+        steady = [v for h, v in zip(hrs, raw) if v is not None and h >= settle_h]
+        mean = sum(steady) / len(steady) if steady else 0
         up = 100 * len(answered) / len(rows)
+        if settle_h and not settled_at:
+            x0 = x_of(0)
+            svg.insert(
+                shade_at,
+                f'<rect x="{x0:.1f}" y="{hash_box[1]}" width="{x_of(settle_h) - x0:.1f}" '
+                f'height="{hash_box[3] - hash_box[1]}" fill="{TEXT}" fill-opacity="0.035"/>',
+            )
+            settled_at = settle_h
         hottest = max(
             (
                 c.get("chip")
@@ -256,8 +279,11 @@ def main():
             run["fw"], run["fw"]
         )
         host = rows[0].get("host", "")
+        average = f"{mean:.2f} TH/s average"
+        if settle_h:
+            average += f" after the first {a.settle:g} min"
         facts = [
-            f"{mean:.2f} TH/s average",
+            average,
             f"{span:.1f} h" if span >= 1 else f"{span * 60:.0f} min",
         ]
         facts.append(f"answered {up:.1f}% of samples")
@@ -267,6 +293,12 @@ def main():
             facts.append(f"{shares[-1] - shares[0]} shares")
         run["mean"] = mean
         legend.append((colour, name, host, " · ".join(facts)))
+
+    if settled_at:
+        svg.append(
+            f'<text x="{x_of(settled_at / 2):.1f}" y="{hash_box[3] - 14}" fill="{MUTED}" '
+            f'font-size="15" text-anchor="middle">settling</text>'
+        )
 
     y = 112
     for colour, name, host, facts in legend:
