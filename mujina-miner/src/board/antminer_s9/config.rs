@@ -1,0 +1,211 @@
+//! S9 settings from `MUJINA_S9_*` environment variables.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+
+use super::fans::ThermalLimits;
+use crate::asic::bm1387::MidstateCount;
+use crate::asic::bm1387::thread::ChainSettings;
+use crate::types::Voltage;
+
+/// Everything the S9 board needs to know beyond its hardware.
+#[derive(Clone, Debug)]
+pub struct S9Config {
+    /// Hashboard connectors to use; boards not plugged in are skipped.
+    pub chains: Vec<u8>,
+    pub chain: ChainSettings,
+    pub limits: ThermalLimits,
+    /// A fixed fan duty instead of temperature control.
+    pub fan_percent: Option<u8>,
+    /// I2C bus of the hashboards' voltage controllers.
+    pub i2c_bus: PathBuf,
+    /// Root of the sysfs GPIO tree.
+    pub gpio_root: PathBuf,
+}
+
+impl Default for S9Config {
+    fn default() -> Self {
+        Self {
+            chains: vec![6, 7, 8],
+            chain: ChainSettings::default(),
+            limits: ThermalLimits::default(),
+            fan_percent: None,
+            i2c_bus: PathBuf::from("/dev/i2c-0"),
+            gpio_root: PathBuf::from("/sys/class/gpio"),
+        }
+    }
+}
+
+impl S9Config {
+    pub fn from_env() -> Result<Self> {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the settings through `get`, so tests need no environment.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let mut config = Self::default();
+        let parse = |name: &str| -> Result<Option<f64>> {
+            get(name)
+                .map(|v| {
+                    v.trim()
+                        .parse::<f64>()
+                        .with_context(|| format!("{name}={v:?} is not a number"))
+                })
+                .transpose()
+        };
+
+        if let Some(list) = get("MUJINA_S9_CHAINS") {
+            config.chains = list
+                .split(',')
+                .map(|c| {
+                    let c = c.trim();
+                    match c.parse::<u8>() {
+                        Ok(n @ 1..=8) => Ok(n),
+                        _ => bail!("MUJINA_S9_CHAINS: {c:?} is not a connector from 1 to 8"),
+                    }
+                })
+                .collect::<Result<_>>()?;
+        }
+
+        let c = &mut config.chain;
+        if let Some(mhz) = parse("MUJINA_S9_FREQ_MHZ")? {
+            if !(100.0..=1200.0).contains(&mhz) {
+                bail!("MUJINA_S9_FREQ_MHZ={mhz} is outside 100 to 1200");
+            }
+            c.frequency_hz = (mhz * 1e6) as u64;
+        }
+        if let Some(v) = parse("MUJINA_S9_VOLTAGE")? {
+            c.voltage = volts("MUJINA_S9_VOLTAGE", v)?;
+        }
+        if let Some(v) = parse("MUJINA_S9_OPEN_CORE_VOLTAGE")? {
+            c.open_core_voltage = volts("MUJINA_S9_OPEN_CORE_VOLTAGE", v)?;
+        }
+        if let Some(n) = parse("MUJINA_S9_MIDSTATES")? {
+            c.midstates = match n as u32 {
+                1 => MidstateCount::One,
+                2 => MidstateCount::Two,
+                4 => MidstateCount::Four,
+                _ => bail!("MUJINA_S9_MIDSTATES must be 1, 2 or 4"),
+            };
+        }
+        if let Some(d) = parse("MUJINA_S9_TICKET_DIFF")? {
+            let d = d as u32;
+            if !d.is_power_of_two() {
+                bail!("MUJINA_S9_TICKET_DIFF={d} is not a power of two");
+            }
+            c.ticket_difficulty = d;
+        }
+        if let Some(n) = parse("MUJINA_S9_QUEUE_JOBS")? {
+            c.queue_jobs = (n as u32).clamp(1, 64);
+        }
+        if let Some(v) = get("MUJINA_S9_ACCEPT_FEWER_CHIPS") {
+            c.accept_fewer_chips = matches!(v.trim(), "1" | "true" | "yes");
+        }
+
+        let l = &mut config.limits;
+        if let Some(t) = parse("MUJINA_S9_TARGET_TEMP")? {
+            l.target = t as f32;
+        }
+        if let Some(t) = parse("MUJINA_S9_HOT_TEMP")? {
+            l.hot = t as f32;
+        }
+        if let Some(t) = parse("MUJINA_S9_DANGEROUS_TEMP")? {
+            l.dangerous = t as f32;
+        }
+        if !(l.target < l.hot && l.hot < l.dangerous) {
+            bail!(
+                "temperatures must rise from target ({}) to hot ({}) to dangerous ({})",
+                l.target,
+                l.hot,
+                l.dangerous
+            );
+        }
+        if let Some(n) = parse("MUJINA_S9_MIN_FANS")? {
+            l.min_fans = n as usize;
+        }
+        if let Some(p) = parse("MUJINA_S9_FAN_MIN_PERCENT")? {
+            l.min_percent = (p as u8).min(100);
+        }
+        if let Some(p) = parse("MUJINA_S9_FAN_PERCENT")? {
+            config.fan_percent = Some((p as u8).min(100));
+        }
+
+        if let Some(path) = get("MUJINA_S9_I2C") {
+            config.i2c_bus = path.into();
+        }
+        if let Some(path) = get("MUJINA_S9_GPIO_ROOT") {
+            config.gpio_root = path.into();
+        }
+        Ok(config)
+    }
+
+    /// How long the sensor of a board may stay silent once it has spoken.
+    pub fn sensor_silence_limit(&self) -> Duration {
+        self.chain.temperature_interval * 6
+    }
+}
+
+fn volts(name: &str, v: f64) -> Result<Voltage> {
+    // The hashboard's converter range, as the PIC can set it.
+    if !(7.95..=9.43).contains(&v) {
+        bail!("{name}={v} is outside the hashboard's 7.95 to 9.43 V");
+    }
+    Ok(Voltage::from_mv((v * 1000.0).round() as i32))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+
+    fn config(vars: &[(&str, &str)]) -> Result<S9Config> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        S9Config::from_lookup(|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn defaults_are_stock() {
+        let c = config(&[]).unwrap();
+        assert_eq!(c.chains, vec![6, 7, 8]);
+        assert_eq!(c.chain.frequency_hz, 650_000_000);
+        assert_eq!(c.chain.voltage, Voltage::from_mv(8800));
+        assert_eq!(c.fan_percent, None);
+    }
+
+    #[test]
+    fn reads_overrides() {
+        let c = config(&[
+            ("MUJINA_S9_CHAINS", "6, 8"),
+            ("MUJINA_S9_FREQ_MHZ", "700"),
+            ("MUJINA_S9_VOLTAGE", "8.9"),
+            ("MUJINA_S9_MIDSTATES", "2"),
+            ("MUJINA_S9_TARGET_TEMP", "75"),
+            ("MUJINA_S9_FAN_PERCENT", "60"),
+            ("MUJINA_S9_ACCEPT_FEWER_CHIPS", "1"),
+        ])
+        .unwrap();
+        assert_eq!(c.chains, vec![6, 8]);
+        assert_eq!(c.chain.frequency_hz, 700_000_000);
+        assert_eq!(c.chain.voltage, Voltage::from_mv(8900));
+        assert_eq!(c.chain.midstates, MidstateCount::Two);
+        assert_eq!(c.limits.target, 75.0);
+        assert_eq!(c.fan_percent, Some(60));
+        assert!(c.chain.accept_fewer_chips);
+    }
+
+    #[test]
+    fn rejects_unsafe_or_bad_values() {
+        assert!(config(&[("MUJINA_S9_VOLTAGE", "9.6")]).is_err());
+        assert!(config(&[("MUJINA_S9_VOLTAGE", "abc")]).is_err());
+        assert!(config(&[("MUJINA_S9_FREQ_MHZ", "2000")]).is_err());
+        assert!(config(&[("MUJINA_S9_CHAINS", "9")]).is_err());
+        assert!(config(&[("MUJINA_S9_TICKET_DIFF", "100")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_TEMP", "70")]).is_err());
+    }
+}

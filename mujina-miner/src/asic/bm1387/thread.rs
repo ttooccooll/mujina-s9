@@ -169,6 +169,11 @@ impl Bm1387Thread {
         self.chip_stats.clone()
     }
 
+    /// The thread's status, shared, for board telemetry.
+    pub fn status_handle(&self) -> Arc<RwLock<HashThreadStatus>> {
+        self.status.clone()
+    }
+
     /// The board's latest temperature reading. `None` until the sensor
     /// has been read, and again whenever a read fails.
     pub fn temperature(&self) -> watch::Receiver<Option<BoardTemperature>> {

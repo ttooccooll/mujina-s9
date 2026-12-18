@@ -1,3 +1,4 @@
+pub mod antminer_s9;
 pub(crate) mod bitaxe;
 pub(crate) mod cpu;
 pub(crate) mod emberone00;
