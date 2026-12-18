@@ -62,7 +62,21 @@ if [ -z "${MUJINA_POOL_URL:-}" ]; then
     esac
 fi
 
+pid=""
+# Stops mujina-minerd if it runs. SIGINT lets it switch the hashboards
+# off before it exits.
+stop_mujina() {
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 0
+    kill -INT "$pid"
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+    kill -KILL "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+}
+# Never start the stock miner while mujina-minerd still drives the
+# boards, however the script ends.
 restore() {
+    stop_mujina
     echo "trial: starting $stock again"
     /etc/init.d/$stock start
 }
@@ -86,19 +100,15 @@ pid=$!
 end=$(( $(date +%s) + MINUTES * 60 ))
 while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
     sleep 10
-    tail -n 2 "$LOG"
+    [ "${QUIET:-0}" = 1 ] || tail -n 2 "$LOG"
 done
 
 if kill -0 "$pid" 2>/dev/null; then
     echo "trial: time is up, stopping mujina-minerd"
-    kill -INT "$pid"
-    # The daemon switches the hashboards off before it exits.
-    i=0
-    while kill -0 "$pid" 2>/dev/null && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
-    kill -KILL "$pid" 2>/dev/null
+    stop_mujina
 else
     echo "trial: mujina-minerd exited early"
+    wait "$pid" 2>/dev/null
 fi
-wait "$pid" 2>/dev/null
 echo "trial: last lines of the log"
 tail -n 40 "$LOG"
