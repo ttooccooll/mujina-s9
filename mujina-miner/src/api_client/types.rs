@@ -20,6 +20,23 @@ pub struct MinerTelemetry {
     pub paused: bool,
     pub boards: Vec<BoardTelemetry>,
     pub sources: Vec<SourceTelemetry>,
+    /// What this miner is and where it lives on the network.
+    #[serde(default)]
+    pub system: SystemInfo,
+}
+
+/// Identity of the machine running the miner.
+///
+/// Read once at startup; none of it changes while the miner runs.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
+pub struct SystemInfo {
+    /// Mujina version, e.g. "0.1.0".
+    pub version: String,
+    /// Host name of the machine, if known.
+    pub hostname: Option<String>,
+    /// MAC address of the main network interface, if known
+    /// (lowercase, colon separated).
+    pub mac: Option<String>,
 }
 
 /// Board telemetry snapshot.

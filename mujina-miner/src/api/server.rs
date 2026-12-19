@@ -19,7 +19,7 @@ use super::{
     registry::{BoardRegistration, BoardRegistry},
     v0,
 };
-use crate::api_client::types::MinerTelemetry;
+use crate::api_client::types::{MinerTelemetry, SystemInfo};
 
 /// API server configuration.
 #[derive(Debug, Clone)]
@@ -34,6 +34,7 @@ pub(crate) struct SharedState {
     pub miner_telemetry_rx: watch::Receiver<MinerTelemetry>,
     pub board_registry: Arc<Mutex<BoardRegistry>>,
     pub scheduler_cmd_tx: mpsc::Sender<SchedulerCommand>,
+    pub system: Arc<SystemInfo>,
 }
 
 impl SharedState {
@@ -46,6 +47,7 @@ impl SharedState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .boards();
+        telemetry.system = (*self.system).clone();
         telemetry
     }
 }
@@ -115,6 +117,7 @@ pub(crate) fn build_router(
         miner_telemetry_rx,
         board_registry,
         scheduler_cmd_tx,
+        system: Arc::new(super::system::read()),
     };
 
     let (router, api) = OpenApiRouter::new()
