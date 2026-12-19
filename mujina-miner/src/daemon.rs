@@ -16,7 +16,7 @@ use crate::{
     backplane::Backplane,
     cpu_miner::CpuMinerConfig,
     job_source::{
-        SourceCommand, SourceEvent,
+        SourceCommand, SourceEvent, SourceStats,
         dummy::DummySource,
         forced_rate::{ForcedRateConfig, ForcedRateSource},
         stratum_v1::StratumV1Source,
@@ -146,13 +146,15 @@ impl Daemon {
                 let (inner_event_tx, inner_event_rx) = mpsc::channel::<SourceEvent>(100);
                 let (inner_cmd_tx, inner_cmd_rx) = mpsc::channel::<SourceCommand>(10);
 
+                let stats = SourceStats::default();
                 let stratum_source = StratumV1Source::new(
                     stratum_config,
                     inner_cmd_rx,
                     inner_event_tx,
                     self.shutdown.clone(),
                     Box::new(TcpConnector::new(pool_url.clone())),
-                );
+                )
+                .with_stats(stats.clone());
                 let stratum_name = stratum_source.name();
 
                 // Spawn stratum source
@@ -178,6 +180,7 @@ impl Daemon {
                         url: Some(pool_url.clone()),
                         event_rx: source_event_rx,
                         command_tx: source_cmd_tx,
+                        stats,
                     })
                     .await?;
 
@@ -188,13 +191,15 @@ impl Daemon {
                 });
             } else {
                 // Direct stratum source (no wrapper)
+                let stats = SourceStats::default();
                 let stratum_source = StratumV1Source::new(
                     stratum_config,
                     source_cmd_rx,
                     source_event_tx,
                     self.shutdown.clone(),
                     Box::new(TcpConnector::new(pool_url.clone())),
-                );
+                )
+                .with_stats(stats.clone());
 
                 source_reg_tx
                     .send(SourceRegistration {
@@ -202,6 +207,7 @@ impl Daemon {
                         url: Some(pool_url),
                         event_rx: source_event_rx,
                         command_tx: source_cmd_tx,
+                        stats,
                     })
                     .await?;
 
@@ -228,6 +234,7 @@ impl Daemon {
                     url: None,
                     event_rx: source_event_rx,
                     command_tx: source_cmd_tx,
+                    stats: SourceStats::default(),
                 })
                 .await?;
 

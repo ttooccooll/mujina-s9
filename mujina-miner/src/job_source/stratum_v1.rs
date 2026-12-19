@@ -22,7 +22,7 @@ use crate::types::{Difficulty, HashRate, ShareRate};
 
 use super::{
     ExtranonceRange, GeneralPurposeBits, JobTemplate, MerkleRootKind, MerkleRootTemplate, Share,
-    SourceCommand, SourceEvent, VersionTemplate,
+    SourceCommand, SourceEvent, SourceStats, VersionTemplate,
 };
 
 /// Target share rate for suggest_difficulty: 20 shares/min (one every 3 sec).
@@ -168,6 +168,9 @@ pub struct StratumV1Source {
 
     /// Factory for creating transport connections.
     connector: Box<dyn Connector>,
+
+    /// Share and connection counters for the API.
+    stats: SourceStats,
 }
 
 /// Protocol state after successful subscription.
@@ -206,7 +209,14 @@ impl StratumV1Source {
             last_suggested_difficulty: None,
             cooldown_until: None,
             connector,
+            stats: SourceStats::default(),
         }
+    }
+
+    /// Keep share and connection counts in `stats`.
+    pub fn with_stats(mut self, stats: SourceStats) -> Self {
+        self.stats = stats;
+        self
     }
 
     /// Human-readable name derived from pool URL (e.g., "solo.ckpool.org:3333").
@@ -292,6 +302,7 @@ impl StratumV1Source {
                 extranonce1,
                 extranonce2_size,
             } => {
+                self.stats.set_connected(true);
                 info!(
                     pool = %self.config.url,
                     user = %self.config.username,
@@ -343,6 +354,7 @@ impl StratumV1Source {
             }
 
             ClientEvent::ShareAccepted { job_id, nonce } => {
+                self.stats.share_accepted();
                 if !self.first_share_logged {
                     self.first_share_logged = true;
                     info!(
@@ -364,10 +376,12 @@ impl StratumV1Source {
             }
 
             ClientEvent::ShareRejected { job_id, reason } => {
+                self.stats.share_rejected();
                 warn!(job_id = %job_id, reason = %reason, "Share rejected by pool");
             }
 
             ClientEvent::Disconnected => {
+                self.stats.set_connected(false);
                 warn!("Disconnected from pool");
                 // ClearJobs is sent by the reconnection loop after
                 // connect_and_run() returns, covering both this path
@@ -545,9 +559,12 @@ impl StratumV1Source {
             self.first_share_logged = false;
 
             info!(pool = %self.config.url, "Connecting to pool");
+            self.stats.set_connected(false);
 
             let connected_at = Instant::now();
-            match self.connect_and_run().await {
+            let outcome = self.connect_and_run().await;
+            self.stats.set_connected(false);
+            match outcome {
                 ConnectOutcome::Shutdown => return Ok(()),
                 ConnectOutcome::Fatal(e) => {
                     error!(error = %e, "Fatal pool error, not reconnecting");
