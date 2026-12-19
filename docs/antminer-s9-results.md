@@ -16,9 +16,10 @@ S9, and on both full machines it out-hashed Braiins OS.
 | Machine | Stock firmware | Stock | Mujina, 650 MHz, 8.8 V | Difference |
 |---|---|---|---|---|
 | S9i, three boards | Braiins OS 21.x, autotuner at 800 W | 10.34 TH/s | 13.9 TH/s | +34 % |
-| S9, three boards | Braiins OS 22.08.1 from SD card, autotuner at 1000 W | 11.23 TH/s | 12.89 TH/s | +15 % |
-| S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.75 TH/s | +8 % |
-| Same board, per-chip tuner (mean 731 MHz) | | 4.41 TH/s | 5.05 TH/s | +15 % |
+| S9, three boards, Dec 18 | Braiins OS 22.08.1 from SD card, autotuner at 1000 W | 11.23 TH/s | 12.89 TH/s | +15 % |
+| Same S9, Dec 19 | the same | 12.67 TH/s | 13.60 TH/s | +7 % |
+| S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.49 TH/s | +2 % |
+| Same board, per-chip tuner | | 4.41 TH/s | 5.37 TH/s | +22 % |
 
 Each figure leaves out the first five minutes of its run, while the
 hashrate estimates settle, and comes from the miner's own API, recorded
@@ -42,13 +43,34 @@ Power has not been measured yet.
   hourly means between 13.7 and 14.3, 681 shares accepted and none
   rejected, with no restarts or bring-up retries. It was stopped only
   to move to a newer build, and a 24-hour run on that build follows.
-- On the one-board S9 the per-chip tuner ran for three hours. It moved
-  the chips from 650 MHz to a mean of 731 MHz, 43 of 63 at 737.5 MHz,
-  with no hardware errors and none of the 116 shares rejected; the
-  last hour averaged 5.21 TH/s.
+- Stock Braiins OS on the plain S9 gave 11.23 TH/s on Dec 18 and 12.67
+  TH/s on Dec 19, on the same machine and settings, so Mujina's lead over
+  stock is shown for both days rather than the better one.
 - Every run ends by stopping Mujina and starting the stock miner again,
   however it ends, and nothing is written to the miner's flash.
 - Multi-day runs are next.
+
+## Per-chip tuning
+
+With `MUJINA_S9_TUNE=1` Mujina moves each chip's clock on its own,
+up while the chip returns clean work and down when it starts to fail,
+and only steps up while the hottest chip is more than 5 °C under the
+hot mark and the fans are below 90 %. Clocks are saved, so the next
+start picks up where the last one stopped.
+
+- One-board S9, three hours from the clocks a first three-hour run had
+  saved: the chips went from a mean of 731 MHz to 748.6 MHz, 61 of 63
+  at the 750 MHz ceiling and two slower chips walked up on their own,
+  one from 637.5 to 687.5 MHz. It averaged 5.37 TH/s with no hardware
+  errors, 95 shares accepted and none rejected, the chips at 79 to
+  81 °C and the fans at 35 to 43 %. Stock gave 4.41 TH/s at 90 °C.
+- Three-board S9, three hours starting every chip at 550 MHz: the
+  chains rose together to means of 616 to 620 MHz, one step about
+  every 25 minutes, and the few chips that faltered stayed where they
+  first did. The last half hour gave 13.20 TH/s with the hottest chip
+  at 80 °C and the fans at 30 to 38 %, against 13.60 TH/s, 89 to 92 °C
+  and full fans untuned at 650 MHz. Three hours was not long enough
+  to reach this machine's ceiling from 550 MHz.
 
 ## Running quieter, as a heater
 
@@ -142,7 +164,8 @@ has the details, the settings and the four-hour soak setup.
 
 - Measure power at the wall against stock, so hashrate per watt can be
   compared.
-- Run for days, with per-chip tuning on (`MUJINA_S9_TUNE=1`).
+- Run for days, with per-chip tuning on (`MUJINA_S9_TUNE=1`), long
+  enough for a three-board machine to reach its ceiling.
 - Two items for Mujina itself, outside the S9 code: the hashrate
   estimate's start, and the scheduler, which stalls while the S9's
   three boards come up (no telemetry for about 20 seconds, then a burst
