@@ -827,7 +827,8 @@ mod tests {
             fan_spin_up: Duration::from_millis(100),
             warm_up: Duration::ZERO,
             tune_interval: Duration::from_millis(50),
-            unread_limit: Duration::from_secs(5),
+            // Longer than a 62-chip bring-up takes in a debug build.
+            unread_limit: Duration::from_secs(20),
             set_clocks_timeout: Duration::from_millis(500),
         }
     }
@@ -914,8 +915,12 @@ mod tests {
         }
     }
 
-    async fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+    async fn wait_for(what: &str, check: impl FnMut() -> bool) {
+        wait_within(Duration::from_secs(10), what, check).await;
+    }
+
+    async fn wait_within(limit: Duration, what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + limit;
         while !check() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             time::sleep(Duration::from_millis(10)).await;
@@ -953,7 +958,8 @@ mod tests {
         // Chain 7's sensor never answers, so nothing would see it overheat.
         let mut rig = rig_on([(6, 62), (7, 62), (8, 3)], |_| {}).await;
         let pics = rig.pics.clone();
-        wait_for("the boards to be switched off", || {
+        let limit = timing().unread_limit + Duration::from_secs(10);
+        wait_within(limit, "the boards to be switched off", || {
             !pics[0].lock().unwrap().powered() && !pics[1].lock().unwrap().powered()
         })
         .await;
