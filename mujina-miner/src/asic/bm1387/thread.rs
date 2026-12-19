@@ -666,13 +666,36 @@ impl<M: Mmio> Actor<M> {
         self.check_chips("after the link speed change").await?;
         self.ramp_pll(s.frequency_hz).await?;
         if !s.chip_frequency_hz.is_empty() {
-            let mut clocks = self.clocks.read().unwrap().clone();
-            for (clock, &hz) in clocks.iter_mut().zip(&s.chip_frequency_hz) {
+            // Each chip moves to its own clock in steps too: a factory or
+            // saved clock can be 100 MHz or more from the common one.
+            let mut target = self.clocks.read().unwrap().clone();
+            for (clock, &hz) in target.iter_mut().zip(&s.chip_frequency_hz) {
                 *clock = hz;
             }
-            self.apply_clocks(&clocks)?;
-            self.drain_commands().await?;
-            time::sleep(self.pll_settle()).await;
+            loop {
+                let current = self.clocks.read().unwrap().clone();
+                if current == target {
+                    break;
+                }
+                let next: Vec<u64> = current
+                    .iter()
+                    .zip(&target)
+                    .map(|(&now, &goal)| {
+                        if goal > now {
+                            (now + PLL_RAMP_STEP_HZ).min(goal)
+                        } else {
+                            now.saturating_sub(PLL_RAMP_STEP_HZ).max(goal)
+                        }
+                    })
+                    .collect();
+                let actual = self.apply_clocks(&next)?;
+                self.drain_commands().await?;
+                time::sleep(self.pll_settle()).await;
+                // A clock the PLL cannot make exactly counts as reached.
+                if actual == current {
+                    break;
+                }
+            }
         }
         self.check_chips("after setting the clock").await?;
 
@@ -1671,6 +1694,39 @@ mod tests {
         fake.state().sim.zero_bits = 4;
         let before = good();
         wait_until("no nonces after the restart", || good() > before).await;
+    }
+
+    #[tokio::test]
+    async fn a_chip_moves_to_its_own_clock_in_steps() {
+        let settings = ChainSettings {
+            chip_frequency_hz: vec![500_000_000],
+            ..settings(3)
+        };
+        let (mut thread, fake, _log, _shutdown) = thread(3, settings);
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+
+        let s = fake.state();
+        let steps: Vec<u64> = s
+            .sim
+            .chip_writes
+            .iter()
+            .filter(|&&(chip, r, _)| chip == 0 && r == PLL_PARAMETER)
+            .map(|&(_, _, v)| Pll::from_register(v).frequency_hz())
+            .collect();
+        assert!(steps.len() >= 6, "{steps:?}");
+        assert_eq!(
+            *steps.last().unwrap(),
+            Pll::for_frequency(500_000_000).unwrap().frequency_hz()
+        );
+        let mut previous = Pll::for_frequency(650_000_000).unwrap().frequency_hz();
+        for hz in steps {
+            assert!(
+                previous.abs_diff(hz) <= PLL_RAMP_STEP_HZ + 1_000_000,
+                "{previous} to {hz}"
+            );
+            previous = hz;
+        }
     }
 
     #[tokio::test]

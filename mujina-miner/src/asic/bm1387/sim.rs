@@ -84,6 +84,8 @@ pub struct SimChain {
     pub miss_baud_change_from: usize,
     /// Broadcast register writes, oldest first, for tests to check order.
     pub broadcast_writes: Vec<(u8, u32)>,
+    /// Writes to one chip, as (chip index, register, value), oldest first.
+    pub chip_writes: Vec<(usize, u8, u32)>,
 }
 
 impl SimChain {
@@ -100,6 +102,7 @@ impl SimChain {
             baud_change_misses: 0,
             miss_baud_change_from: 0,
             broadcast_writes: Vec::new(),
+            chip_writes: Vec::new(),
         }
     }
 
@@ -236,6 +239,9 @@ impl SimChain {
                     targets.retain(|&i| i < self.miss_baud_change_from);
                 }
                 for i in targets {
+                    if !broadcast {
+                        self.chip_writes.push((i, register, value));
+                    }
                     if register == GENERAL_I2C_COMMAND {
                         self.i2c_command(i, value);
                     } else {
