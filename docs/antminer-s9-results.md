@@ -17,7 +17,8 @@ S9, and on both full machines it out-hashed Braiins OS.
 |---|---|---|---|---|
 | S9i, three boards | Braiins OS 21.x, autotuner at 800 W | 10.34 TH/s | 13.9 TH/s | +34 % |
 | S9, three boards | Braiins OS 22.08.1 from SD card, autotuner at 1000 W | 11.23 TH/s | 12.89 TH/s | +15 % |
-| S9, one board | Braiins OS 21.x | | 4.6 to 5.9 TH/s | |
+| S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.75 TH/s | +8 % |
+| Same board, per-chip tuner (mean 731 MHz) | | 4.41 TH/s | 5.05 TH/s | +15 % |
 
 Each figure leaves out the first five minutes of its run, while the
 hashrate estimates settle, and comes from the miner's own API, recorded
@@ -33,13 +34,35 @@ Power has not been measured yet.
 
 - On Dec 18, 2026, the S9i ran Mujina for four hours in two stretches:
   650 MHz with the fans at full speed, then two hours at 483 MHz and
-  8.5 V with an 88 °C temperature target. In the quiet stretch it held 10.5 to
-  10.8 TH/s, about what stock gives, with the fans steady at 63 % and
+  8.5 V with an 88 °C temperature target. In the quiet stretch it averaged 10.43
+  TH/s, about what stock gives, with the fans steady at 63 % and
   shares arriving at the rate its hashrate predicts. Braiins OS was put
   back between stretches and afterwards.
+- On Dec 19 the S9i ran 7 hours 44 minutes at 650 MHz: 13.92 TH/s,
+  hourly means between 13.7 and 14.3, 681 shares accepted and none
+  rejected, with no restarts or bring-up retries. It was stopped only
+  to move to a newer build, and a 24-hour run on that build follows.
+- On the one-board S9 the per-chip tuner ran for three hours. It moved
+  the chips from 650 MHz to a mean of 731 MHz, 43 of 63 at 737.5 MHz,
+  with no hardware errors and none of the 116 shares rejected; the
+  last hour averaged 5.21 TH/s.
 - Every run ends by stopping Mujina and starting the stock miner again,
   however it ends, and nothing is written to the miner's flash.
 - Multi-day runs are next.
+
+## Running quieter, as a heater
+
+An S9 in a living space is often wanted more for its heat than its
+hashrate, and the noise is the problem. Set lower, Mujina keeps the
+fans well below full speed:
+
+```bash
+MUJINA_S9_FREQ_MHZ=483 MUJINA_S9_VOLTAGE=8.5 MUJINA_S9_TARGET_TEMP=88 \
+    scripts/s9/run-from-host.sh 192.168.1.50 120
+```
+
+On the S9i this held 10.43 TH/s over two hours, 0.8 % above stock
+Braiins OS, with the fans at 63 % instead of 100 %.
 
 ## Bring-up at every clock
 
