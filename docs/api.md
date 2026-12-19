@@ -15,6 +15,13 @@ The API currently has no authentication or encryption, so
 binding to a non-localhost address exposes it to the network
 without access control. These will be addressed later.
 
+A status page is served at `/`: open `http://<miner>:7785/` in a
+browser to see hashrate, chips, temperatures, fans and pools, and to
+pause or resume mining. The page is one static file built into the
+miner. It reads `/api/v0/miner` every 5 seconds while it is open and
+stops while its tab is hidden, so it costs the miner nothing when no
+one is looking.
+
 An OpenAPI spec is served at `/api/v0/openapi.json`. A Swagger
 UI is available at `/swagger-ui` for interactive browsing.
 
@@ -66,6 +73,34 @@ formatting and unit conversion.
 
 Percentage fields (`percent`, `target_percent`) are integers
 0--100.
+
+### Per-thread detail
+
+Each thread in a board's `threads` list may report, beside its
+`hashrate` and `is_active`:
+
+| Field                 | Meaning                                          |
+|-----------------------|--------------------------------------------------|
+| `expected_hashrate`   | hashrate the chips should give at their clocks   |
+| `expected_chips`      | chips the board was built with                   |
+| `active_chips`        | chips that returned work in the last few minutes |
+| `frequency_mhz`       | mean chip clock, 0 while the chain is off        |
+| `hardware_errors`     | results that failed the chips' own check         |
+| `chip_temperature_c`  | hottest chip on the chain                        |
+| `board_temperature_c` | board temperature next to the chips              |
+| `voltage_v`           | chain supply voltage                             |
+
+Boards that cannot tell report zero or leave the optional fields out.
+On multi-chain machines such as the Antminer S9 each thread is one
+hashboard, so these are the per-hashboard values monitoring tools
+show.
+
+### Pools and identity
+
+Each source reports `accepted_shares`, `rejected_shares` and, for
+sources with a connection, `connected`. The miner snapshot's
+`system` section gives Mujina's `version`, the machine's `hostname`,
+and the `mac` address of its main network interface.
 
 ### Naming
 
