@@ -233,6 +233,9 @@ pub struct S9Pic {
     timing: PicTiming,
     voltage: Option<PicVoltage>,
     enabled: bool,
+    /// A command failed part way, so the PIC's parser may be waiting for
+    /// the rest of it.
+    desynced: bool,
 }
 
 impl S9Pic {
@@ -245,6 +248,7 @@ impl S9Pic {
             timing,
             voltage: None,
             enabled: false,
+            desynced: false,
         }
     }
 
@@ -370,8 +374,21 @@ impl S9Pic {
     }
 
     async fn send(&mut self, command: u8, args: &[u8]) -> Result<()> {
+        // The parser does not look for a new command after a mismatch,
+        // so after a command that failed part way it would take the next
+        // one's bytes as the rest of the old one. A run of non-magic
+        // bytes brings it back to the start, as in `reset`.
+        if self.desynced {
+            for _ in 0..16 {
+                self.write_byte(0).await?;
+            }
+            self.desynced = false;
+        }
         for &byte in MAGIC.iter().chain([command].iter()).chain(args) {
-            self.write_byte(byte).await?;
+            if let Err(e) = self.write_byte(byte).await {
+                self.desynced = true;
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -835,6 +852,27 @@ mod tests {
         pic.start().await.unwrap();
         assert_eq!(fake.lock().unwrap().resets, 1);
         assert!(fake.lock().unwrap().in_app);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_command_that_failed_part_way_does_not_swallow_the_next() {
+        let (bus, fake) = bus_with(6, EXPECTED_VERSION);
+        let mut pic = S9Pic::new(bus.clone(), 6, PicTiming::default());
+        pic.start().await.unwrap();
+        pic.enable(true).await.unwrap();
+
+        // A heartbeat dies after its first two bytes, leaving the parser
+        // waiting for a command byte.
+        bus.lock().await.write(0x55, &[0x55]).await.unwrap();
+        bus.lock().await.write(0x55, &[0xaa]).await.unwrap();
+        fake.lock().unwrap().nak_writes = 100;
+        assert!(pic.heartbeat().await.is_err());
+        fake.lock().unwrap().nak_writes = 0;
+
+        let before = fake.lock().unwrap().heartbeats;
+        pic.heartbeat().await.unwrap();
+        assert_eq!(fake.lock().unwrap().heartbeats, before + 1);
+        assert!(fake.lock().unwrap().powered());
     }
 
     #[tokio::test(start_paused = true)]
