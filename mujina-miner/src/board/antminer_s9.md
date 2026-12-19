@@ -21,7 +21,11 @@ in place of the stock miner. It talks to the hardware directly:
 - The fans are a fifth UIO block, `fan-control`: four tachometers and
   one PWM duty for all fans.
 - The chip temperature comes from a TMP451 (or compatible) sensor that
-  hangs off chip 61's I2C pins and is read through that chip. A sensor
+  hangs off chip 61's I2C pins and is read through that chip. Boards
+  with an NCT218 report only the board temperature, so, as Braiins OS
+  does, the chips are taken to be 15 °C hotter; a TMP451 on the same
+  S9i measured 15 °C at 650 MHz and 8.8 V but 11 °C at 483 MHz and
+  8.5 V. A sensor
   that does not answer at first is probed again, three times 5 s apart
   and then every 30 s: on a live S9i one board's sensor chip missed the
   first probes while the other chains were still coming up.

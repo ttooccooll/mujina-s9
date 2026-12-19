@@ -37,7 +37,8 @@ starting point:
   open-source hashboard designed to be driven by open firmware.
 - **[Antminer S9](mujina-miner/src/board/antminer_s9.md)** (three
   boards of 63 BM1387 ASICs): runs on the S9's own control board under
-  Braiins OS, with per-chip clock tuning.
+  Braiins OS, with per-chip clock tuning. See the
+  [results so far](docs/antminer-s9-results.md).
 
 **Near-term targets**
 
