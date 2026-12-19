@@ -105,6 +105,15 @@ pub struct SourceTelemetry {
         serialize_with = "serialize_opt_f64_as_integer_when_whole"
     )]
     pub difficulty: Option<f64>,
+    /// Shares the source accepted since the miner started.
+    #[serde(default)]
+    pub accepted_shares: u64,
+    /// Shares the source rejected since the miner started.
+    #[serde(default)]
+    pub rejected_shares: u64,
+    /// Whether the source has a live connection, if it has one at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
 }
 
 /// Serialize an `Option<f64>` so that whole numbers appear without a

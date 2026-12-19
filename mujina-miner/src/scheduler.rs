@@ -45,7 +45,7 @@ use crate::api::commands::SchedulerCommand;
 use crate::api_client::types::{MinerTelemetry, SourceTelemetry};
 use crate::asic::hash_thread::{HashTask, HashThread, HashThreadEvent, Share};
 use crate::job_source::{
-    JobTemplate, MerkleRootKind, Share as SourceShare, SourceCommand, SourceEvent,
+    JobTemplate, MerkleRootKind, Share as SourceShare, SourceCommand, SourceEvent, SourceStats,
 };
 use crate::tracing::prelude::*;
 use crate::types::{
@@ -131,6 +131,9 @@ pub struct SourceRegistration {
 
     /// Command sender for this source (SubmitShare, etc.)
     pub command_tx: mpsc::Sender<SourceCommand>,
+
+    /// Share and connection counters the source keeps, for the API.
+    pub stats: SourceStats,
 }
 
 /// Item the backplane sends to the scheduler on the thread-registration channel.
@@ -162,6 +165,9 @@ struct SourceEntry {
 
     /// Debounced alarm for high-difficulty warnings.
     difficulty_alarm: DebouncedAlarm,
+
+    /// Share and connection counters the source keeps.
+    stats: SourceStats,
 }
 
 /// Whether to update alongside existing work or replace it.
@@ -285,6 +291,9 @@ impl Scheduler {
                         let d = Difficulty::from_target(j.share_target).as_f64();
                         if d >= 10.0 { d.round() } else { d }
                     }),
+                    accepted_shares: s.stats.accepted(),
+                    rejected_shares: s.stats.rejected(),
+                    connected: s.stats.connected(),
                 })
                 .collect(),
         }
@@ -359,6 +368,7 @@ impl Scheduler {
             command_tx: registration.command_tx,
             last_job: None,
             difficulty_alarm: DebouncedAlarm::new(HIGH_DIFFICULTY_DEBOUNCE),
+            stats: registration.stats,
         });
         source_events.insert(source_id, ReceiverStream::new(registration.event_rx));
         debug!(source_id = ?source_id, name = %registration.name, "Source registered");
