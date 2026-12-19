@@ -35,6 +35,7 @@ use crate::api_client::types::{
     BoardTelemetry, Fan, PowerMeasurement, TemperatureSensor, ThreadTelemetry,
 };
 use crate::asic::bm13xx::peripherals::{BoardPeripherals, ResetLine};
+use crate::asic::bm1387::CORES_PER_CHIP;
 use crate::asic::bm1387::fpga::{ChainWindows, FpgaChain, Mmio};
 use crate::asic::bm1387::sensor::{BoardTemperature, SENSOR_CHIP_INDEX};
 use crate::asic::bm1387::thread::{Bm1387Thread, ChainControl, ChipStats};
@@ -70,6 +71,9 @@ const EXIT_PERCENT: u8 = 50;
 /// reported; it powers its board down by itself soon after.
 const HEARTBEAT_MISSES: u32 = 3;
 const THREAD_EXIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How far back the API's count of working chips looks. At the default
+/// ticket difficulty a working chip returns several results a minute.
+const CENSUS_WINDOW: Duration = Duration::from_secs(120);
 
 /// Is this a control board with the s9-io FPGA core loaded?
 pub fn detect() -> bool {
@@ -290,6 +294,7 @@ pub async fn create_board<M: Mmio + 'static>(
             );
             settings.chip_frequency_hz = clocks;
         }
+        let expected_chips = settings.expected_chips;
         let thread = Bm1387Thread::new(
             name.clone(),
             settings,
@@ -310,6 +315,10 @@ pub async fn create_board<M: Mmio + 'static>(
             last_tuned: None,
             last: None,
             heartbeat_misses: 0,
+            expected_chips,
+            census: None,
+            active_chips: 0,
+            census_first: true,
         });
         threads.push(Box::new(thread));
     }
@@ -373,9 +382,57 @@ struct ChainWatch {
     /// The last good reading and when it came.
     last: Option<(Instant, BoardTemperature)>,
     heartbeat_misses: u32,
+    /// Chips the board was built with.
+    expected_chips: usize,
+    /// Good results per chip at the start of the current census window.
+    census: Option<(Instant, Vec<u64>)>,
+    /// Chips that returned good work in the last census window.
+    active_chips: usize,
+    /// Whether the census is still in its first window.
+    census_first: bool,
 }
 
 impl ChainWatch {
+    /// Counts the chips that returned good work over the last
+    /// [`CENSUS_WINDOW`], from the counts the chain already keeps. A
+    /// chip whose count went down was brought up again; any work since
+    /// counts.
+    fn census(&mut self, now: Instant) -> usize {
+        let good: Vec<u64> = self
+            .chip_stats
+            .read()
+            .unwrap()
+            .iter()
+            .map(|c| c.good)
+            .collect();
+        match &self.census {
+            // Until a whole window has passed, count every chip that
+            // has answered since bring-up.
+            Some((at, _)) if now - *at < CENSUS_WINDOW => {
+                if self.census_first {
+                    self.active_chips = good.iter().filter(|&&g| g > 0).count();
+                }
+            }
+            Some((_, before)) if before.len() == good.len() => {
+                self.census_first = false;
+                self.active_chips = good
+                    .iter()
+                    .zip(before)
+                    .filter(|&(now, before)| now > before || (now < before && *now > 0))
+                    .count();
+                self.census = Some((now, good));
+            }
+            _ => {
+                // First look, or the chain came up with another chip
+                // count: credit what has answered so far.
+                self.active_chips = good.iter().filter(|&&g| g > 0).count();
+                self.census = Some((now, good));
+                self.census_first = true;
+            }
+        }
+        self.active_chips
+    }
+
     fn reading(&mut self, now: Instant, silence_limit: Duration) -> Reading {
         // A chain that is off or being brought up again has no clocks.
         // Its old reading says nothing, and its sensor is not read until
@@ -518,7 +575,7 @@ impl Monitor {
             && self.commanded_percent.is_some_and(|p| p < 90);
         self.tune(now, cool).await;
 
-        let telemetry = self.telemetry(&readings, rpm).await;
+        let telemetry = self.telemetry(now, &readings, rpm).await;
         if now - *last_log >= Duration::from_secs(30) {
             *last_log = now;
             let mean_mhz: Vec<u64> = self
@@ -680,22 +737,29 @@ impl Monitor {
         }
     }
 
-    async fn telemetry(&mut self, readings: &[Reading], rpm: [u32; 4]) -> BoardTelemetry {
+    async fn telemetry(
+        &mut self,
+        now: Instant,
+        readings: &[Reading],
+        rpm: [u32; 4],
+    ) -> BoardTelemetry {
         let mut temperatures = Vec::new();
         let mut powers = Vec::new();
         let mut threads = Vec::new();
-        for (chain, reading) in self.chains.iter().zip(readings) {
+        for (chain, reading) in self.chains.iter_mut().zip(readings) {
             let last = chain.last.map(|(_, t)| t);
+            let board_c = last.and_then(|t| t.local);
+            let chip_c = match reading {
+                Reading::Celsius(t) => Some(*t),
+                _ => None,
+            };
             temperatures.push(TemperatureSensor {
                 name: format!("chain{}-board", chain.index),
-                temperature: last.and_then(|t| t.local).map(Temperature::from_celsius),
+                temperature: board_c.map(Temperature::from_celsius),
             });
             temperatures.push(TemperatureSensor {
                 name: format!("chain{}-chip", chain.index),
-                temperature: match reading {
-                    Reading::Celsius(t) => Some(Temperature::from_celsius(*t)),
-                    _ => None,
-                },
+                temperature: chip_c.map(Temperature::from_celsius),
             });
             let mut pic = chain.pic.lock().await;
             let enabled = pic.is_enabled();
@@ -712,10 +776,30 @@ impl Monitor {
                 power_w: None,
             });
             let status = chain.status.read().unwrap().clone();
+            let clocks = chain.control.clocks();
+            let clock_sum: u64 = clocks.iter().sum();
+            let active_chips = if clocks.is_empty() {
+                chain.census = None;
+                0
+            } else {
+                chain.census(now)
+            };
             threads.push(ThreadTelemetry {
                 name: chain.name.clone(),
                 hashrate: status.hashrate.0,
                 is_active: status.is_active,
+                expected_hashrate: clock_sum * CORES_PER_CHIP as u64,
+                expected_chips: chain.expected_chips as u16,
+                active_chips: active_chips as u16,
+                frequency_mhz: if clocks.is_empty() {
+                    0.0
+                } else {
+                    clock_sum as f32 / clocks.len() as f32 / 1e6
+                },
+                hardware_errors: status.hardware_errors,
+                chip_temperature_c: chip_c,
+                board_temperature_c: board_c,
+                voltage_v: volts,
             });
         }
         let percent = self.commanded_percent;
@@ -987,6 +1071,25 @@ mod tests {
             assert_eq!(t.fans[0].rpm, Some(4800));
             let chain6 = t.powers.iter().find(|p| p.name == "chain6").unwrap();
             assert!((chain6.voltage_v.unwrap() - 8.8).abs() < 0.01);
+
+            // The same chain as the API's per-thread view shows it.
+            let thread = t.threads.iter().find(|t| t.name == "S9 chain 6").unwrap();
+            assert_eq!(thread.chip_temperature_c, Some(71.0));
+            assert!((thread.voltage_v.unwrap() - 8.8).abs() < 0.01);
+            assert!(thread.expected_chips > 0);
+            assert!(thread.active_chips <= thread.expected_chips);
+            assert!(thread.frequency_mhz > 0.0);
+            // Clocks times cores, over the chips that came up.
+            let full_chain = thread.frequency_mhz as f64
+                * 1e6
+                * crate::asic::bm1387::CORES_PER_CHIP as f64
+                * thread.expected_chips as f64;
+            let ratio = thread.expected_hashrate as f64 / full_chain;
+            assert!(
+                (0.9..1.001).contains(&ratio),
+                "expected hashrate {} vs a full chain's {full_chain}",
+                thread.expected_hashrate
+            );
         }
         for pic in &rig.pics[..2] {
             let mut p = pic.lock().unwrap();
@@ -1029,6 +1132,17 @@ mod tests {
         .await;
         // Cool enough for step-ups: 71 C, fans well under 90 %.
         wait_for("the fans to slow", || rig.fans.percent() < 60).await;
+
+        // Chips whose results pass the check count as working.
+        let telemetry = rig.connector.telemetry_rx.clone();
+        wait_for("chips counted as working", || {
+            telemetry
+                .borrow()
+                .threads
+                .iter()
+                .any(|t| t.active_chips > 0 && t.active_chips <= t.expected_chips)
+        })
+        .await;
 
         wait_for("the clock file", || {
             tuner::load_clocks(&file).is_ok_and(|saved| {

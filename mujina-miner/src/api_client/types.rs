@@ -83,12 +83,40 @@ pub struct PowerMeasurement {
 }
 
 /// Per-thread telemetry.
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+///
+/// The fields after `is_active` are zero when a board does not report
+/// them.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 pub struct ThreadTelemetry {
     pub name: String,
     /// Hashrate in hashes per second.
     pub hashrate: u64,
     pub is_active: bool,
+    /// Hashrate the chips should reach at their current clocks, in
+    /// hashes per second.
+    #[serde(default)]
+    pub expected_hashrate: u64,
+    /// Chips the board was built with.
+    #[serde(default)]
+    pub expected_chips: u16,
+    /// Chips that have returned work in the last few minutes.
+    #[serde(default)]
+    pub active_chips: u16,
+    /// Mean chip clock in MHz, 0 while the chain is off.
+    #[serde(default)]
+    pub frequency_mhz: f32,
+    /// Results that failed the chips' own check since the chain came up.
+    #[serde(default)]
+    pub hardware_errors: u64,
+    /// Hottest chip on this thread's chain, if the board can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip_temperature_c: Option<f32>,
+    /// Board (PCB) temperature next to this thread's chips, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_temperature_c: Option<f32>,
+    /// Supply voltage of this thread's chain, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voltage_v: Option<f32>,
 }
 
 /// Writable fields for `PATCH /api/v0/miner`.
