@@ -15,6 +15,9 @@ integration does (asic-rs with the new Mujina driver). It only reads:
 
     ./mujina-probe 127.0.0.1 3      # three rounds, 30 s apart, prints JSON at the end
 
+The probe here (Dec 19, second build) tries Mujina first when Braiins OS's
+own page on port 80 also answers; the first build picked Braiins OS.
+
 Run it on the S9 itself (or any armv7 Linux) while Mujina is running
 with its API open. It sends a few small GET requests and nothing else.
 
