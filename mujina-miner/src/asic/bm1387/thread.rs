@@ -625,6 +625,10 @@ impl<M: Mmio> Actor<M> {
     async fn bring_up_once(&mut self) -> Result<()> {
         let s = self.settings.clone();
         info!(chain = %self.name, "Bringing up chain");
+        // No clocks until the chain is up, so the board does not take an
+        // old temperature, or the sensor's silence, as current.
+        self.clocks.write().unwrap().clear();
+        self.temperature_tx.send_replace(None);
 
         // Power cycle into reset at the open-core voltage.
         self.fpga.disable();
@@ -1057,6 +1061,8 @@ impl<M: Mmio> Actor<M> {
     }
 
     async fn power_off(&mut self) {
+        self.clocks.write().unwrap().clear();
+        self.temperature_tx.send_replace(None);
         self.fpga.disable();
         if let Err(e) = self.peripherals.reset_line.assert().await {
             warn!(chain = %self.name, error = %e, "Failed to assert reset");

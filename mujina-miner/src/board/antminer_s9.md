@@ -323,6 +323,14 @@ These are the choices that are not obvious from the code alone.
   good nonce for 90 seconds, as after a power loss or a chip lock-up, is
   power cycled and brought up again. A healthy chain returns several
   good nonces a second even at its lowest clock.
+- **A board restarting is not a sensor failure.** A chain that is off
+  or being brought up again has no clocks, and the monitor treats its
+  temperature as not known (fans at full speed) rather than as a sensor
+  that stopped reporting, which would shut the whole machine down. A
+  running board with no reading for ten minutes does shut it down,
+  since nothing else would catch that board overheating.
+- **Tuning cannot hold up the heartbeats.** The monitor waits at most
+  three seconds for a hash thread to take new clocks.
 - **The hash threads never wait on the scheduler.** A share the
   scheduler is not ready for is dropped and counted rather than waited
   on, since the scheduler may be waiting on that same thread.

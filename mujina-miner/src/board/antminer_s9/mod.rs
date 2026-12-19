@@ -98,6 +98,12 @@ pub struct S9Timing {
     pub warm_up: Duration,
     /// How often the tuner looks at the chips' counts.
     pub tune_interval: Duration,
+    /// A running board with no temperature reading for this long shuts
+    /// the machine down: nothing else would catch it overheating.
+    pub unread_limit: Duration,
+    /// Longest wait for a hash thread to take tuned clocks, so a busy
+    /// thread cannot hold up the heartbeats.
+    pub set_clocks_timeout: Duration,
 }
 
 impl Default for S9Timing {
@@ -108,6 +114,8 @@ impl Default for S9Timing {
             fan_spin_up: Duration::from_secs(20),
             warm_up: Duration::from_secs(120),
             tune_interval: Duration::from_secs(30),
+            unread_limit: Duration::from_secs(600),
+            set_clocks_timeout: Duration::from_secs(3),
         }
     }
 }
@@ -330,6 +338,7 @@ pub async fn create_board<M: Mmio + 'static>(
         last_regulated: None,
         commanded_percent: None,
         last_tune: None,
+        unread_since: None,
     };
     let handle: JoinHandle<()> = tokio::spawn(monitor.run(telemetry_tx, cancel.clone()));
 
@@ -368,6 +377,14 @@ struct ChainWatch {
 
 impl ChainWatch {
     fn reading(&mut self, now: Instant, silence_limit: Duration) -> Reading {
+        // A chain that is off or being brought up again has no clocks.
+        // Its old reading says nothing, and its sensor is not read until
+        // it is up, so that silence is not a sensor failure.
+        if self.control.clocks().is_empty() {
+            self.last = None;
+            self.temperature.mark_unchanged();
+            return Reading::Unknown;
+        }
         if let Some(t) = *self.temperature.borrow_and_update()
             && t.chip().is_some()
         {
@@ -393,6 +410,8 @@ struct Monitor {
     last_regulated: Option<Instant>,
     commanded_percent: Option<u8>,
     last_tune: Option<Instant>,
+    /// Since when a running board has had no temperature reading.
+    unread_since: Option<Instant>,
 }
 
 impl Monitor {
@@ -456,6 +475,11 @@ impl Monitor {
             self.chains.iter().zip(&readings).any(|(c, r)| {
                 *r == Reading::Unknown && c.control.clocks().len() > SENSOR_CHIP_INDEX
             });
+        if !unread {
+            self.unread_since = None;
+        } else if now - *self.unread_since.get_or_insert(now) > self.timing.unread_limit {
+            return Some("a board's temperature could not be read");
+        }
         let decision = match fans::decide(&self.config.limits, hottest, spinning) {
             Decision::Regulate { .. } if unread => {
                 Decision::FixedPercent(100, "a board's temperature is not known")
@@ -568,7 +592,21 @@ impl Monitor {
             let Some(wanted) = tuner.update(&counts, dt, allow_up) else {
                 continue;
             };
-            match chain.control.set_clocks(wanted).await {
+            let set = time::timeout(
+                self.timing.set_clocks_timeout,
+                chain.control.set_clocks(wanted),
+            );
+            let Ok(result) = set.await else {
+                // The clocks may still land; start the tuner afresh from
+                // whatever the chain reports next round.
+                warn!(
+                    chain = chain.index,
+                    "Hash thread busy; tuning skipped this round"
+                );
+                chain.tuner = None;
+                continue;
+            };
+            match result {
                 Ok(actual) => {
                     tuner.applied(&actual);
                     changed = true;
@@ -789,6 +827,8 @@ mod tests {
             fan_spin_up: Duration::from_millis(100),
             warm_up: Duration::ZERO,
             tune_interval: Duration::from_millis(50),
+            unread_limit: Duration::from_secs(5),
+            set_clocks_timeout: Duration::from_millis(500),
         }
     }
 
@@ -905,6 +945,19 @@ mod tests {
         assert_eq!(rig.fans.percent(), 100);
         assert!(rig.pics[0].lock().unwrap().powered());
         assert!(rig.pics[1].lock().unwrap().powered());
+        rig.connector.shutdown.take().unwrap().await;
+    }
+
+    #[tokio::test]
+    async fn a_board_never_read_shuts_the_machine_down() {
+        // Chain 7's sensor never answers, so nothing would see it overheat.
+        let mut rig = rig_on([(6, 62), (7, 62), (8, 3)], |_| {}).await;
+        let pics = rig.pics.clone();
+        wait_for("the boards to be switched off", || {
+            !pics[0].lock().unwrap().powered() && !pics[1].lock().unwrap().powered()
+        })
+        .await;
+        assert_eq!(rig.fans.percent(), 100);
         rig.connector.shutdown.take().unwrap().await;
     }
 
