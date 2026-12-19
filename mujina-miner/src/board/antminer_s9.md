@@ -316,7 +316,22 @@ These are the choices that are not obvious from the code alone.
   against the chip that found them.
 - **A failed chain does not stop the others.** A board that does not
   answer, or whose PIC does not start, is left off and logged; the other
-  boards mine.
+  boards mine. A board that fails all three bring-up tries is switched
+  off and not tried again for five minutes, so a flaky board cannot hold
+  up the others on every new job.
+- **A silent chain is restarted.** A chain fed work that returns no
+  good nonce for 90 seconds, as after a power loss or a chip lock-up, is
+  power cycled and brought up again. A healthy chain returns several
+  good nonces a second even at its lowest clock.
+- **The hash threads never wait on the scheduler.** A share the
+  scheduler is not ready for is dropped and counted rather than waited
+  on, since the scheduler may be waiting on that same thread.
+- **A half-sent PIC command is cleared.** The PIC's parser does not look
+  for a new command after a mismatch, so after any command that fails
+  part way, the next one is preceded by a run of zero bytes.
+- **The status log shows each board's error rate.** Every 30 s the
+  board logs, per chain, the share of nonces that fail the chip's own
+  ticket check since bring-up.
 - **The whole board runs in tests.** The board tests run three simulated
   chains, a fake PIC bus, a fake sensor and fake fans through bring-up,
   mining, overheating, fan failure, tuning and shutdown.

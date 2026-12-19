@@ -88,6 +88,12 @@ pub struct ChainSettings {
     /// long after bring-up too, so the reply FIFO is past the open-core
     /// burst.
     pub temperature_interval: Duration,
+    /// A chain fed work that returns no good nonce for this long is
+    /// brought up again.
+    pub nonce_watchdog: Duration,
+    /// After a chain fails every bring-up try, it stays off this long
+    /// before it is tried again.
+    pub retry_after: Duration,
 }
 
 impl Default for ChainSettings {
@@ -110,6 +116,10 @@ impl Default for ChainSettings {
             poll_interval: Duration::from_millis(2),
             status_interval: Duration::from_secs(5),
             temperature_interval: Duration::from_secs(5),
+            // A chain returns about 17 good nonces a second at 650 MHz,
+            // and still several at the lowest clock the S9 runs.
+            nonce_watchdog: Duration::from_secs(90),
+            retry_after: Duration::from_secs(300),
         }
     }
 }
@@ -382,6 +392,12 @@ struct Actor<M> {
     temperature_tx: watch::Sender<Option<BoardTemperature>>,
     sensor: Sensor,
     up_since: Option<Instant>,
+    /// When the chain last returned a good nonce, or was brought up.
+    last_good: Instant,
+    /// Set when bring-up failed every try: the chain stays off until then.
+    down_until: Option<Instant>,
+    /// Shares dropped because the scheduler was not taking them.
+    shares_dropped: u64,
 
     chips: usize,
     initialized: bool,
@@ -439,6 +455,9 @@ impl<M: Mmio> Actor<M> {
             temperature_tx,
             sensor: Sensor::Unprobed { tries: 0 },
             up_since: None,
+            last_good: Instant::now(),
+            down_until: None,
+            shares_dropped: 0,
             chips: 0,
             initialized: false,
             ticket_target,
@@ -531,9 +550,7 @@ impl<M: Mmio> Actor<M> {
 
     async fn assign(&mut self, task: HashTask, replace: bool) -> Result<Option<HashTask>> {
         if !self.initialized {
-            self.bring_up().await?;
-            self.initialized = true;
-            self.up_since = Some(Instant::now());
+            self.start_chain().await?;
         }
 
         let builder = WorkBuilder::new(&task, self.settings.midstates)?;
@@ -550,6 +567,10 @@ impl<M: Mmio> Actor<M> {
             share_tx: task.share_tx.clone(),
         }));
         self.builder = Some(builder);
+        // The watchdog counts from when the chain was last given work.
+        if self.last_good.elapsed() >= self.settings.nonce_watchdog / 2 {
+            self.last_good = Instant::now();
+        }
         self.exhausted_sent = false;
         self.extranonces_used = 1;
         self.set_active(true);
@@ -951,7 +972,75 @@ impl<M: Mmio> Actor<M> {
         while let Some(nonce) = self.fpga.try_recv_nonce() {
             self.handle_nonce(nonce).await;
         }
+        if self.builder.is_some() && self.last_good.elapsed() >= self.settings.nonce_watchdog {
+            self.restart_silent_chain().await;
+            return;
+        }
         self.feed().await;
+    }
+
+    /// Brings the chain up, or, if that fails every try, powers it off
+    /// and keeps it off for `retry_after`.
+    async fn start_chain(&mut self) -> Result<()> {
+        if let Some(until) = self.down_until {
+            let now = Instant::now();
+            if now < until {
+                bail!(
+                    "chain is off after a failed bring-up, next try in {} s",
+                    (until - now).as_secs()
+                );
+            }
+        }
+        match self.bring_up().await {
+            Ok(()) => {
+                self.initialized = true;
+                self.down_until = None;
+                self.up_since = Some(Instant::now());
+                self.last_good = Instant::now();
+                Ok(())
+            }
+            Err(e) => {
+                self.initialized = false;
+                self.down_until = Some(Instant::now() + self.settings.retry_after);
+                self.power_off().await;
+                error!(
+                    chain = %self.name,
+                    error = %e,
+                    retry_in_s = self.settings.retry_after.as_secs(),
+                    "Chain failed to come up; powered off"
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Restarts a chain that is fed work but returns no good nonces, as
+    /// a board does after it loses power or its chips lock up.
+    async fn restart_silent_chain(&mut self) {
+        warn!(
+            chain = %self.name,
+            silent_s = self.last_good.elapsed().as_secs(),
+            "No good nonces from the chain; bringing it up again"
+        );
+        self.fpga.flush_jobs();
+        self.initialized = false;
+        if self.start_chain().await.is_ok() {
+            self.feed().await;
+        } else {
+            self.builder = None;
+            self.task_info = None;
+            self.set_active(false);
+        }
+    }
+
+    async fn power_off(&mut self) {
+        self.fpga.disable();
+        if let Err(e) = self.peripherals.reset_line.assert().await {
+            warn!(chain = %self.name, error = %e, "Failed to assert reset");
+        }
+        if let Err(e) = self.peripherals.voltage_regulator.disable().await {
+            warn!(chain = %self.name, error = %e, "Failed to switch the board off");
+        }
     }
 
     /// Tops up the job FIFO from the current task.
@@ -1030,12 +1119,28 @@ impl<M: Mmio> Actor<M> {
             extranonce,
             expected_work: std::cmp::max(self.ticket_work, task.share_target.to_work()),
         };
-        if task.share_tx.send(share).await.is_err() {
-            debug!(chain = %self.name, "Share channel closed");
+        // Never wait on the scheduler here: if it is busy with another
+        // chain, it may next wait on this one, and neither would move.
+        match task.share_tx.try_send(share) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.shares_dropped += 1;
+                warn!(
+                    chain = %self.name,
+                    dropped = self.shares_dropped,
+                    "Share dropped: the scheduler is not taking shares"
+                );
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                debug!(chain = %self.name, "Share channel closed");
+            }
         }
     }
 
     fn count(&mut self, chip: usize, good: bool) {
+        if good {
+            self.last_good = Instant::now();
+        }
         {
             let mut status = self.status.write().unwrap();
             if good {
@@ -1507,6 +1612,65 @@ mod tests {
             .filter(|e| *e == "release")
             .count();
         assert_eq!(releases, BRING_UP_TRIES as usize);
+        // The board is left off, and is not tried again straight away.
+        assert_eq!(
+            log.0.lock().unwrap().last().map(String::as_str),
+            Some("off")
+        );
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        let error = thread.update_task(task).await.unwrap_err();
+        assert!(error.to_string().contains("next try in"), "{error}");
+        let count = log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "release")
+            .count();
+        assert_eq!(count, BRING_UP_TRIES as usize);
+    }
+
+    async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chain_that_goes_silent_is_brought_up_again() {
+        let settings = ChainSettings {
+            nonce_watchdog: Duration::from_millis(300),
+            // The simulator reports hashes with four leading zero bits.
+            nonce_check_target: Some(Target::from_be_bytes({
+                let mut t = [0xff; 32];
+                t[0] = 0x0f;
+                t
+            })),
+            ..settings(3)
+        };
+        let (mut thread, fake, log, _shutdown) = thread(3, settings);
+        let status = thread.status_handle();
+        let good = || status.read().unwrap().chip_shares_found;
+        let releases = || {
+            log.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "release")
+                .count()
+        };
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        wait_until("no nonces at first", || good() > 0).await;
+
+        // The chips stop returning nonces, as when a board loses power.
+        fake.state().sim.zero_bits = 256;
+        wait_until("the chain was not restarted", || releases() >= 2).await;
+        fake.state().sim.zero_bits = 4;
+        let before = good();
+        wait_until("no nonces after the restart", || good() > before).await;
     }
 
     #[tokio::test]

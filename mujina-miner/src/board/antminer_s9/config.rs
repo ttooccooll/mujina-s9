@@ -152,8 +152,10 @@ impl S9Config {
             };
             let mhz = |name: &str| -> Result<Option<u64>> {
                 Ok(match parse(name)? {
-                    Some(m) if (100.0..=1200.0).contains(&m) => Some((m * 1e6) as u64),
-                    Some(m) => bail!("{name}={m} is outside 100 to 1200"),
+                    // BM1387s on an S9 top out well under 900 MHz; the
+                    // PLL would go to 1.2 GHz, the chips would not.
+                    Some(m) if (100.0..=900.0).contains(&m) => Some((m * 1e6) as u64),
+                    Some(m) => bail!("{name}={m} is outside 100 to 900"),
                     None => None,
                 })
             };

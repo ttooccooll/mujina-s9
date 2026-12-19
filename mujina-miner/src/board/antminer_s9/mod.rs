@@ -263,7 +263,13 @@ pub async fn create_board<M: Mmio + 'static>(
         let name = format!("S9 chain {}", part.index);
         let mut settings = config.chain.clone();
         if let Some(clocks) = saved.get(&part.index) {
-            settings.chip_frequency_hz = clocks.clone();
+            // A saved file is only as good as whatever wrote it, so its
+            // clocks are held to the tuner's limits too.
+            let (min, max) = config
+                .tune
+                .as_ref()
+                .map_or((100_000_000, 900_000_000), |t| (t.min_hz, t.max_hz));
+            settings.chip_frequency_hz = clocks.iter().map(|&hz| hz.clamp(min, max)).collect();
         } else if let Some(tune) = &config.tune
             && config.tune_from_factory
             && let Some(clocks) = factory_start(&factory, tune)
@@ -499,12 +505,28 @@ impl Monitor {
                     clocks.iter().sum::<u64>() / clocks.len().max(1) as u64 / 1_000_000
                 })
                 .collect();
+            // Nonces that fail the chip's ticket check, per chain since
+            // bring-up: the chips' own error rate, whatever the pool sees.
+            let error_pct: Vec<String> = self
+                .chains
+                .iter()
+                .map(|c| {
+                    let st = c.status.read().unwrap();
+                    let all = st.chip_shares_found + st.hardware_errors;
+                    if all == 0 {
+                        "-".to_string()
+                    } else {
+                        format!("{:.2}", 100.0 * st.hardware_errors as f64 / all as f64)
+                    }
+                })
+                .collect();
             info!(
                 board = %self.name,
                 hottest = ?hottest,
                 fan_percent = ?self.commanded_percent,
                 fan_rpm = ?rpm,
                 mean_mhz = ?mean_mhz,
+                error_pct = ?error_pct,
                 "Board status"
             );
         }
