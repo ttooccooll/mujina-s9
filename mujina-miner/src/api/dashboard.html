@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mujina</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a66;
+  --line: #e4e2dc; --accent: #c2581b; --good: #2f7d32; --warn: #b7791f;
+  --bad: #c0392b; --bar: #ece9e2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --panel: #1f1e1c; --text: #ecebe6; --muted: #9b9a94;
+    --line: #34332f; --accent: #e8793a; --good: #5cb85f; --warn: #e0a43b;
+    --bad: #e2574a; --bar: #2c2b28;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header, main { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding-top: 18px; padding-bottom: 6px;
+}
+h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
+h1 span { color: var(--accent); }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.sub { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: var(--bar);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ok .dot { background: var(--good); }
+.warn .dot { background: var(--warn); }
+.bad .dot { background: var(--bad); }
+button {
+  font: inherit; font-weight: 600; padding: 6px 14px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; margin: 12px 0;
+}
+.stat .label { color: var(--muted); font-size: 13px; }
+.stat .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat .value small { font-size: 15px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+.stat .note { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+svg.spark { width: 100%; height: 70px; display: block; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; border-top: 0; }
+th:first-child, td:first-child { text-align: left; }
+.scroll { overflow-x: auto; }
+.meter { height: 6px; background: var(--bar); border-radius: 3px; margin-top: 4px; min-width: 70px; }
+.meter i { display: block; height: 100%; border-radius: 3px; background: var(--good); }
+.t-ok { color: var(--good); } .t-warn { color: var(--warn); } .t-bad { color: var(--bad); }
+.muted { color: var(--muted); }
+.fans { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.banner { display: none; background: var(--bad); color: #fff; padding: 8px 12px;
+  border-radius: 8px; margin: 12px 0; font-weight: 600; }
+footer { max-width: 1040px; margin: 8px auto 28px; padding: 0 16px; font-size: 13px; color: var(--muted); }
+footer a { color: var(--muted); }
+details pre { overflow: auto; font-size: 12px; max-height: 360px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>Mujina</span> <span id="host" class="sub"></span></h1>
+  <span id="state" class="pill"><span class="dot"></span><span>Connecting</span></span>
+  <span class="spacer"></span>
+  <span id="meta" class="sub"></span>
+  <button id="pause" disabled>Pause</button>
+</header>
+<main>
+  <div id="banner" class="banner"></div>
+
+  <section class="card">
+    <div class="grid">
+      <div class="stat"><div class="label">Hashrate</div><div class="value" id="hr">–</div><div class="note" id="hr-note"></div></div>
+      <div class="stat"><div class="label">Hottest chip</div><div class="value" id="temp">–</div><div class="note" id="temp-note"></div></div>
+      <div class="stat"><div class="label">Fans</div><div class="value" id="fan">–</div><div class="note" id="fan-note"></div></div>
+      <div class="stat"><div class="label">Shares</div><div class="value" id="shares">–</div><div class="note" id="shares-note"></div></div>
+    </div>
+    <svg class="spark" id="spark" viewBox="0 0 600 70" preserveAspectRatio="none" aria-label="Hashrate since this page opened"></svg>
+    <div class="note muted" style="font-size:12px">Hashrate since this page opened</div>
+  </section>
+
+  <section class="card" id="boards-card">
+    <h2>Hashboards</h2>
+    <div class="scroll"><table id="threads"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Fans</h2>
+    <div class="fans" id="fans"></div>
+  </section>
+
+  <section class="card">
+    <h2>Pools</h2>
+    <div class="scroll"><table id="pools"></table></div>
+  </section>
+
+  <section class="card">
+    <details><summary class="muted">Raw data</summary><pre id="raw"></pre></details>
+  </section>
+</main>
+<footer>
+  Updates every 5 seconds while this page is open.
+  <a href="/swagger-ui">API explorer</a> ·
+  <a href="/api/v0/miner">JSON</a>
+</footer>
+<script>
+"use strict";
+const POLL_MS = 5000;
+const HISTORY = 720; // one hour of samples at 5 s
+const history = [];
+let last = null, timer = null, busy = false, failures = 0;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+function rate(h) {
+  if (!h) return ["0", "H/s"];
+  const units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"];
+  let i = 0;
+  while (h >= 1000 && i < units.length - 1) { h /= 1000; i++; }
+  return [h >= 100 ? h.toFixed(0) : h >= 10 ? h.toFixed(1) : h.toFixed(2), units[i]];
+}
+const rateText = h => rate(h).join(" ");
+function duration(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m ${Math.floor(s % 60)}s`;
+}
+function tempClass(c) { return c == null ? "muted" : c >= 90 ? "t-bad" : c >= 80 ? "t-warn" : "t-ok"; }
+const tempText = c => c == null ? "–" : `${c.toFixed(0)} °C`;
+const count = n => Number(n || 0).toLocaleString();
+
+function threadRows(m) {
+  const rows = [];
+  for (const b of m.boards) {
+    const temp = n => (b.temperatures.find(t => t.name === n) || {}).temperature_c;
+    for (const t of b.threads) {
+      rows.push({board: b, t,
+        chip: t.chip_temperature_c ?? (b.threads.length === 1 ? temp("asic") : null),
+        pcb: t.board_temperature_c ?? null});
+    }
+  }
+  return rows;
+}
+
+function render(m) {
+  last = m;
+  const sys = m.system || {};
+  const models = [...new Set(m.boards.map(b => b.model))].join(", ");
+  $("host").textContent = sys.hostname || "";
+  document.title = sys.hostname ? `Mujina · ${sys.hostname}` : "Mujina";
+  $("meta").textContent = [models, sys.version && `v${sys.version}`, `up ${duration(m.uptime_secs)}`]
+    .filter(Boolean).join(" · ");
+
+  const rows = threadRows(m);
+  const expected = rows.reduce((a, r) => a + (r.t.expected_hashrate || 0), 0);
+  const pools = m.sources || [];
+  const poolDown = pools.length && pools.every(p => p.connected === false);
+  let state, cls;
+  if (m.paused) { state = "Paused"; cls = "warn"; }
+  else if (!m.boards.length) { state = "No hashboards"; cls = "bad"; }
+  else if (poolDown) { state = "Pool offline"; cls = "bad"; }
+  else if (!m.hashrate) { state = "Starting"; cls = "warn"; }
+  else { state = "Mining"; cls = "ok"; }
+  $("state").className = "pill " + cls;
+  $("state").lastElementChild.textContent = state;
+  const btn = $("pause");
+  btn.disabled = busy;
+  btn.textContent = m.paused ? "Resume mining" : "Pause mining";
+
+  const [hv, hu] = rate(m.hashrate);
+  $("hr").innerHTML = `${hv}<small>${hu}</small>`;
+  $("hr-note").textContent = expected ? `${Math.round(100 * m.hashrate / expected)}% of ${rateText(expected)} expected` : "5-minute average";
+
+  const temps = rows.map(r => r.chip).filter(c => c != null);
+  const hottest = temps.length ? Math.max(...temps) : null;
+  $("temp").innerHTML = hottest == null ? "–" : `<span class="${tempClass(hottest)}">${hottest.toFixed(0)}<small>°C</small></span>`;
+  const pcbs = rows.map(r => r.pcb).filter(c => c != null);
+  $("temp-note").textContent = pcbs.length ? `boards ${Math.min(...pcbs).toFixed(0)}–${Math.max(...pcbs).toFixed(0)} °C` : "";
+
+  const fans = m.boards.flatMap(b => b.fans);
+  const pct = fans.map(f => f.percent).filter(p => p != null);
+  // A tachometer at 0 rpm is an empty fan header or a stopped fan.
+  const rpm = fans.map(f => f.rpm).filter(r => r);
+  $("fan").innerHTML = pct.length ? `${Math.max(...pct)}<small>%</small>` : "–";
+  $("fan-note").textContent = rpm.length ? `${Math.min(...rpm).toLocaleString()}–${Math.max(...rpm).toLocaleString()} rpm` : "";
+
+  const acc = pools.reduce((a, p) => a + (p.accepted_shares || 0), 0);
+  const rej = pools.reduce((a, p) => a + (p.rejected_shares || 0), 0);
+  $("shares").textContent = count(acc || m.shares_submitted);
+  $("shares-note").textContent = acc || rej ? `${count(rej)} rejected` + (acc + rej ? ` (${(100 * rej / (acc + rej)).toFixed(2)}%)` : "") : "submitted";
+
+  drawSpark(expected);
+
+  const chips = rows.some(r => r.t.expected_chips);
+  let html = `<tr><th>Board</th><th>Hashrate</th>${chips ? "<th>Chips</th><th>Clock</th>" : ""}<th>Chip</th><th>Board</th><th>Volts</th>${chips ? "<th>HW errors</th>" : ""}</tr>`;
+  for (const r of rows) {
+    const t = r.t;
+    const pctOf = t.expected_hashrate ? Math.min(100, 100 * t.hashrate / t.expected_hashrate) : null;
+    html += `<tr><td>${esc(t.name)}${t.is_active ? "" : ' <span class="muted">(idle)</span>'}</td>
+      <td>${rateText(t.hashrate)}${pctOf == null ? "" : `<div class="meter" title="${pctOf.toFixed(0)}% of ${rateText(t.expected_hashrate)}"><i style="width:${pctOf}%"></i></div>`}</td>`;
+    if (chips) {
+      const short = t.active_chips < t.expected_chips;
+      html += `<td class="${short ? "t-warn" : ""}">${t.active_chips}/${t.expected_chips}</td>
+        <td>${t.frequency_mhz ? t.frequency_mhz.toFixed(0) + " MHz" : "–"}</td>`;
+    }
+    html += `<td class="${tempClass(r.chip)}">${tempText(r.chip)}</td>
+      <td>${tempText(r.pcb)}</td>
+      <td>${t.voltage_v == null ? "–" : t.voltage_v.toFixed(2) + " V"}</td>`;
+    if (chips) html += `<td>${count(t.hardware_errors)}</td>`;
+    html += "</tr>";
+  }
+  if (!rows.length) html += `<tr><td colspan="8" class="muted">No hashboards found yet.</td></tr>`;
+  $("threads").innerHTML = html;
+
+  $("fans").innerHTML = fans.length ? fans.map(f =>
+    `<div><b>${esc(f.name)}</b> <span class="muted">${f.rpm == null ? "no reading" : f.rpm ? f.rpm.toLocaleString() + " rpm" : "not turning"}${f.percent == null || !f.rpm ? "" : " · " + f.percent + "%"}</span></div>`
+  ).join("") : `<span class="muted">No fans reported.</span>`;
+
+  let p = `<tr><th>Pool</th><th>Status</th><th>Accepted</th><th>Rejected</th><th>Difficulty</th></tr>`;
+  for (const s of pools) {
+    const st = s.connected == null ? '<span class="muted">–</span>' : s.connected ? '<span class="t-ok">connected</span>' : '<span class="t-bad">offline</span>';
+    p += `<tr><td>${esc(s.url || s.name)}</td><td>${st}</td><td>${count(s.accepted_shares)}</td><td>${count(s.rejected_shares)}</td><td>${s.difficulty == null ? "–" : count(s.difficulty)}</td></tr>`;
+  }
+  if (!pools.length) p += `<tr><td colspan="5" class="muted">No pool configured.</td></tr>`;
+  $("pools").innerHTML = p;
+
+  if ($("raw").parentElement.open) $("raw").textContent = JSON.stringify(m, null, 2);
+}
+
+function drawSpark(expected) {
+  const svg = $("spark");
+  if (history.length < 2) { svg.innerHTML = ""; return; }
+  const max = Math.max(expected || 0, ...history) * 1.1 || 1;
+  const step = 600 / (HISTORY - 1);
+  const x0 = 600 - (history.length - 1) * step;
+  const pts = history.map((h, i) => `${(x0 + i * step).toFixed(1)},${(68 - 66 * h / max).toFixed(1)}`);
+  let s = "";
+  if (expected) {
+    const y = (68 - 66 * expected / max).toFixed(1);
+    s += `<line x1="0" x2="600" y1="${y}" y2="${y}" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
+  }
+  s += `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  svg.innerHTML = s;
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  try {
+    const r = await fetch("/api/v0/miner", {cache: "no-store"});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const m = await r.json();
+    history.push(m.hashrate);
+    if (history.length > HISTORY) history.shift();
+    render(m);
+    failures = 0;
+    $("banner").style.display = "none";
+  } catch (e) {
+    failures++;
+    $("banner").textContent = `Can't reach the miner (${e.message}). Retrying…`;
+    $("banner").style.display = "block";
+    $("state").className = "pill bad";
+    $("state").lastElementChild.textContent = "Unreachable";
+  }
+  // Back off while the miner is unreachable, up to a minute.
+  timer = setTimeout(poll, Math.min(60000, POLL_MS * Math.pow(2, Math.min(failures, 4))));
+}
+
+$("pause").addEventListener("click", async () => {
+  if (!last || busy) return;
+  const pausing = !last.paused;
+  if (pausing && !confirm("Pause mining? The chips stop hashing until you resume.")) return;
+  busy = true;
+  $("pause").disabled = true;
+  $("pause").textContent = pausing ? "Pausing…" : "Resuming…";
+  try {
+    const r = await fetch("/api/v0/miner", {
+      method: "PATCH", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({paused: pausing}),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    busy = false;
+    render(await r.json());
+  } catch (e) {
+    busy = false;
+    alert(`The miner did not take the change (${e.message}).`);
+    poll();
+  }
+});
+$("raw").parentElement.addEventListener("toggle", () => last && render(last));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+poll();
+</script>
+</body>
+</html>

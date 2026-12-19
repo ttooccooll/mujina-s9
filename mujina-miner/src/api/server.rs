@@ -3,7 +3,12 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use axum::{Router, response::Redirect, routing};
+use axum::{
+    Router,
+    http::header,
+    response::{IntoResponse, Redirect},
+    routing,
+};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -107,6 +112,20 @@ pub async fn serve(
     Ok(())
 }
 
+/// The status page: one self-contained HTML file that polls
+/// `/api/v0/miner` while it is open in a browser.
+const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+
+async fn dashboard() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        DASHBOARD_HTML,
+    )
+}
+
 /// Build the application router with all API routes.
 pub(crate) fn build_router(
     miner_telemetry_rx: watch::Receiver<MinerTelemetry>,
@@ -126,7 +145,7 @@ pub(crate) fn build_router(
         .split_for_parts();
 
     router
-        .route("/", routing::get(Redirect::permanent("/swagger-ui")))
+        .route("/", routing::get(dashboard))
         .route("/api", routing::get(Redirect::permanent("/swagger-ui")))
         .merge(SwaggerUi::new("/swagger-ui").url("/api/v0/openapi.json", api))
         .layer(
@@ -357,6 +376,24 @@ mod tests {
 
         let source: SourceTelemetry = serde_json::from_str(&body).unwrap();
         assert_eq!(source.difficulty, Some(2048.5));
+    }
+
+    #[tokio::test]
+    async fn root_serves_the_status_page() {
+        let fixtures = build_test_router(MinerTelemetry::default(), vec![]);
+        let (status, body) = get(fixtures.router.clone(), "/").await;
+        assert_eq!(status, 200);
+        assert!(body.contains("<title>Mujina</title>"));
+        assert!(body.contains("/api/v0/miner"));
+    }
+
+    #[tokio::test]
+    async fn miner_reports_system_identity() {
+        let fixtures = build_test_router(MinerTelemetry::default(), vec![]);
+        let (status, body) = get(fixtures.router.clone(), "/api/v0/miner").await;
+        assert_eq!(status, 200);
+        let state: MinerTelemetry = serde_json::from_str(&body).unwrap();
+        assert_eq!(state.system.version, env!("CARGO_PKG_VERSION"));
     }
 
     #[tokio::test]
