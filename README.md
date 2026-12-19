@@ -1,7 +1,7 @@
 # mujina-minerd for the Antminer S9: trial build
 
 Static armv7 musl build of `mujina-minerd`, made with `just build-s9`
-from the `s9` branch at a92dc6e.
+from the `s9` branch at c9a51eb.
 SHA256SUMS has its checksum.
 
 This build runs the FPGA core at its real 100 MHz clock, as Braiins OS
@@ -19,6 +19,9 @@ before it changes the link speed, so low clocks such as 483 MHz come up.
 A chain that fails bring-up is switched off for five minutes, a chain
 that returns no good nonce for 90 s is brought up again, and the
 board's status log shows each chain's chip error rate (`error_pct`).
+A chain restarting does not count as a failed sensor, each chip steps
+to its own clock at bring-up, and a board never read for ten minutes
+shuts the machine down.
 
 It also keeps probing for a board's temperature sensor when the first
 probes go unanswered, rather than giving up after three, and holds the fans at full speed
