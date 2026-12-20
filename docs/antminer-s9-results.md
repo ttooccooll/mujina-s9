@@ -15,11 +15,16 @@ S9, and on both full machines it out-hashed Braiins OS.
 
 | Machine | Stock firmware | Stock | Mujina, 650 MHz, 8.8 V | Difference |
 |---|---|---|---|---|
-| S9i, three boards | Braiins OS 21.x, autotuner at 800 W | 10.34 TH/s | 13.9 TH/s | +34 % |
+| S9i, three boards, 24 hours | Braiins OS 21.04, autotuner at 800 W | 10.37 TH/s | 13.94 TH/s | +34 % |
 | S9, three boards, Dec 18 | Braiins OS 22.08.1 from SD card, autotuner at 1000 W | 11.23 TH/s | 12.89 TH/s | +15 % |
 | Same S9, Dec 19 | the same | 12.67 TH/s | 13.60 TH/s | +7 % |
 | S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.49 TH/s | +2 % |
 | Same board, per-chip tuner | | 4.41 TH/s | 5.37 TH/s | +22 % |
+| S9i, one working board of three | Braiins OS 21.09 | 2.69 TH/s | 4.34 TH/s at 600 MHz, 8.6 V | +61 % |
+
+The second S9i has two dead boards, and stock Braiins OS takes up to
+20 minutes to settle on it after each restart, so its row compares one
+working board on each firmware.
 
 Each figure leaves out the first five minutes of its run, while the
 hashrate estimates settle, and comes from the miner's own API, recorded
@@ -58,8 +63,10 @@ this S9, built over about 19 hours, runs the boards at 8.05 to 8.10 V
 with each chip at its own clock, from 443 to 663 MHz and 594 MHz on
 average. A single clock for every chip has to suit the weakest chip,
 which is why Mujina's flat clocks lose hashrate as the voltage comes
-down. Mujina's own per-chip tuner is the way to close that gap, and
-the tuned state will be metered once it has had time to settle. For
+down. Per-chip clocks are the way to close that gap. Mujina running
+Braiins OS's own per-chip clocks at 8.3 V gave 12.28 TH/s with the
+chips at 80 °C and the fans at 27 %; that state has not been metered
+yet, so no efficiency figure is given for it. For
 reference, the Hashrate Index lists the stock S9 at about 98 J/TH.
 
 
@@ -75,16 +82,18 @@ reference, the Hashrate Index lists the stock S9 at about 98 J/TH.
   hourly means between 13.7 and 14.3, 681 shares accepted and none
   rejected, with no restarts or bring-up retries. It was stopped only
   to move to a newer build, and a 24-hour run on that build follows.
-- From 8:30 AM on Dec 19 the S9i ran the current build at 650 MHz; at
-  nine hours it averaged 13.90 TH/s with 808 shares accepted, none
-  rejected, no hardware errors and no restarts. The full 24-hour
-  result follows when the run ends.
+- From 8:30 AM on Dec 19 to 8:30 AM on Dec 20 the S9i ran the current
+  build for 24 hours at 650 MHz and 8.8 V: 13.94 TH/s, 2,182 shares
+  accepted and none rejected, no hardware errors on any chain, no
+  restarts, and all three chains up on the first try. The hottest chip
+  peaked at an estimated 96 °C with the fans at full speed. Stock
+  Braiins OS on the same machine gave 10.37 TH/s afterwards.
 - Stock Braiins OS on the plain S9 gave 11.23 TH/s on Dec 18 and 12.67
   TH/s on Dec 19, on the same machine and settings, so Mujina's lead over
   stock is shown for both days rather than the better one.
 - Every run ends by stopping Mujina and starting the stock miner again,
   however it ends, and nothing is written to the miner's flash.
-- Multi-day runs are next.
+- Longer runs, of several days, are next.
 
 ## Per-chip tuning
 
