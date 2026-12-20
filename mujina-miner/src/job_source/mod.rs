@@ -57,6 +57,7 @@ pub mod forced_rate;
 pub(crate) mod job;
 mod merkle;
 mod messages;
+mod stats;
 pub mod stratum_v1;
 pub mod test_blocks;
 mod version;
@@ -66,6 +67,7 @@ pub use extranonce::{Extranonce, ExtranonceError, ExtranonceIter, ExtranonceRang
 pub use job::{JobTemplate, Share};
 pub use merkle::{MerkleRootKind, MerkleRootTemplate};
 pub use messages::{SourceCommand, SourceEvent, SourceHandle};
+pub use stats::SourceStats;
 pub use version::{GeneralPurposeBits, VersionTemplate, VersionTemplateError};
 
 // TODO: Add HeaderTemplate type (Level 2 in the hierarchy)

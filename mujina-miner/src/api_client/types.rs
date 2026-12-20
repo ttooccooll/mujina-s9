@@ -105,6 +105,16 @@ pub struct SourceTelemetry {
         serialize_with = "serialize_opt_f64_as_integer_when_whole"
     )]
     pub difficulty: Option<f64>,
+    /// Shares the pool accepted since the miner started.
+    #[serde(default)]
+    pub accepted_shares: u64,
+    /// Shares the pool rejected since the miner started.
+    #[serde(default)]
+    pub rejected_shares: u64,
+    /// Whether the source has a usable pool connection. Absent for a
+    /// source without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected: Option<bool>,
 }
 
 /// Serialize an `Option<f64>` so that whole numbers appear without a
@@ -150,5 +160,14 @@ mod tests {
             "expected float, got {}",
             json["difficulty"]
         );
+    }
+
+    #[test]
+    fn source_from_an_older_miner_parses() {
+        let source: SourceTelemetry =
+            serde_json::from_str(r#"{"name": "pool", "url": "stratum+tcp://pool:3333"}"#).unwrap();
+        assert_eq!(source.accepted_shares, 0);
+        assert_eq!(source.rejected_shares, 0);
+        assert_eq!(source.connected, None);
     }
 }

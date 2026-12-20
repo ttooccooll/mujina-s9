@@ -22,7 +22,7 @@ use crate::types::{Difficulty, HashRate, ShareRate};
 
 use super::{
     ExtranonceRange, GeneralPurposeBits, JobTemplate, MerkleRootKind, MerkleRootTemplate, Share,
-    SourceCommand, SourceEvent, VersionTemplate,
+    SourceCommand, SourceEvent, SourceStats, VersionTemplate,
 };
 
 /// Target share rate for suggest_difficulty: 20 shares/min (one every 3 sec).
@@ -168,6 +168,9 @@ pub struct StratumV1Source {
 
     /// Factory for creating transport connections.
     connector: Box<dyn Connector>,
+
+    /// Share and connection counts reported by the API.
+    stats: SourceStats,
 }
 
 /// Protocol state after successful subscription.
@@ -206,7 +209,14 @@ impl StratumV1Source {
             last_suggested_difficulty: None,
             cooldown_until: None,
             connector,
+            stats: SourceStats::default(),
         }
+    }
+
+    /// Records share and connection counts in `stats`.
+    pub fn with_stats(mut self, stats: SourceStats) -> Self {
+        self.stats = stats;
+        self
     }
 
     /// Human-readable name derived from pool URL (e.g., "solo.ckpool.org:3333").
@@ -315,6 +325,8 @@ impl StratumV1Source {
 
             ClientEvent::NewJob(job) => {
                 debug!(job_id = %job.job_id, clean_jobs = job.clean_jobs, "Received job from pool");
+                // The pool is sending work, so the connection is usable.
+                self.stats.set_connected(true);
 
                 let clean_jobs = job.clean_jobs;
                 let template = self.job_to_template(job)?;
@@ -343,6 +355,7 @@ impl StratumV1Source {
             }
 
             ClientEvent::ShareAccepted { job_id, nonce } => {
+                self.stats.share_accepted();
                 if !self.first_share_logged {
                     self.first_share_logged = true;
                     info!(
@@ -364,10 +377,12 @@ impl StratumV1Source {
             }
 
             ClientEvent::ShareRejected { job_id, reason } => {
+                self.stats.share_rejected();
                 warn!(job_id = %job_id, reason = %reason, "Share rejected by pool");
             }
 
             ClientEvent::Disconnected => {
+                self.stats.set_connected(false);
                 warn!("Disconnected from pool");
                 // ClearJobs is sent by the reconnection loop after
                 // connect_and_run() returns, covering both this path
@@ -545,9 +560,12 @@ impl StratumV1Source {
             self.first_share_logged = false;
 
             info!(pool = %self.config.url, "Connecting to pool");
+            self.stats.set_connected(false);
 
             let connected_at = Instant::now();
-            match self.connect_and_run().await {
+            let outcome = self.connect_and_run().await;
+            self.stats.set_connected(false);
+            match outcome {
                 ConnectOutcome::Shutdown => return Ok(()),
                 ConnectOutcome::Fatal(e) => {
                     error!(error = %e, "Fatal pool error, not reconnecting");
@@ -1678,6 +1696,67 @@ mod tests {
         );
 
         (source, event_rx, command_tx, mock_tx, shutdown)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stats_track_the_connection() {
+        let (source, mut event_rx, command_tx, mock_tx, shutdown) = source_with_mock_transports();
+        let stats = SourceStats::default();
+        let source = source.with_stats(stats.clone());
+
+        let (transport, mut handle) = MockTransport::pair();
+        mock_tx.send(transport).await.unwrap();
+        assert_eq!(stats.connected(), None);
+
+        let source_handle = tokio::spawn(source.run());
+        command_tx
+            .send(SourceCommand::UpdateHashRate(HashRate::from_gigahashes(
+                500.0,
+            )))
+            .await
+            .unwrap();
+
+        do_handshake(&mut handle).await;
+        assert_eq!(stats.connected(), Some(false));
+
+        handle.send(job_notification("job-1"));
+        event_rx.recv().await.unwrap();
+        assert_eq!(stats.connected(), Some(true));
+
+        drop(handle);
+        let event = event_rx.recv().await.unwrap();
+        assert!(matches!(event, SourceEvent::ClearJobs), "got {event:?}");
+        assert_eq!(stats.connected(), Some(false));
+
+        shutdown.cancel();
+        source_handle.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stats_count_accepted_and_rejected_shares() {
+        let (source, _event_rx, _command_tx, _mock_tx, _shutdown) = source_with_mock_transports();
+        let stats = SourceStats::default();
+        let mut source = source.with_stats(stats.clone());
+
+        for _ in 0..2 {
+            source
+                .handle_client_event(ClientEvent::ShareAccepted {
+                    job_id: "job-1".to_string(),
+                    nonce: 1,
+                })
+                .await
+                .unwrap();
+        }
+        source
+            .handle_client_event(ClientEvent::ShareRejected {
+                job_id: "job-1".to_string(),
+                reason: "stale".to_string(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(stats.accepted(), 2);
+        assert_eq!(stats.rejected(), 1);
     }
 
     #[tokio::test(start_paused = true)]
