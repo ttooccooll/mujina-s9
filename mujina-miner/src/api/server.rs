@@ -3,7 +3,12 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use axum::{Router, response::Redirect, routing};
+use axum::{
+    Router,
+    http::header,
+    response::{IntoResponse, Redirect},
+    routing,
+};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -127,7 +132,7 @@ pub(crate) fn build_router(
         .split_for_parts();
 
     router
-        .route("/", routing::get(Redirect::permanent("/swagger-ui")))
+        .route("/", routing::get(status_page))
         .route("/api", routing::get(Redirect::permanent("/swagger-ui")))
         .merge(SwaggerUi::new("/swagger-ui").url("/api/v0/openapi.json", api))
         .layer(
@@ -135,6 +140,21 @@ pub(crate) fn build_router(
                 .make_span_with(DefaultMakeSpan::new().level(Level::TRACE))
                 .on_response(DefaultOnResponse::new().level(Level::TRACE)),
         )
+}
+
+/// Serve the status page: one self-contained HTML file that polls
+/// `/api/v0/miner` while it is open in a browser.
+async fn status_page() -> impl IntoResponse {
+    const STATUS_PAGE: &str = include_str!("status.html");
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        STATUS_PAGE,
+    )
 }
 
 #[cfg(test)]
@@ -358,6 +378,27 @@ mod tests {
 
         let source: SourceTelemetry = serde_json::from_str(&body).unwrap();
         assert_eq!(source.difficulty, Some(2048.5));
+    }
+
+    #[tokio::test]
+    async fn root_serves_the_status_page() {
+        let fixtures = build_test_router(MinerTelemetry::default(), vec![]);
+        let response = fixtures
+            .router
+            .clone()
+            .oneshot(Request::get("/").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "frame-ancestors 'none'"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("<title>Mujina</title>"));
+        assert!(body.contains("/api/v0/miner"));
     }
 
     #[tokio::test]
