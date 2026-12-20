@@ -15,6 +15,12 @@ The API currently has no authentication or encryption, so
 binding to a non-localhost address exposes it to the network
 without access control. These will be addressed later.
 
+A status page is served at `/`. Open `http://localhost:7785/`, or
+the address set in `MUJINA_API_LISTEN`, in a browser to see
+hashrate, temperatures, fans and pools. The page is one HTML file
+built into the miner. It reads `/api/v0/miner` every 10 seconds while
+open and stops while its tab is hidden.
+
 An OpenAPI spec is served at `/api/v0/openapi.json`. A Swagger
 UI is available at `/swagger-ui` for interactive browsing.
 

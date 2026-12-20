@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mujina</title>
+<style>
+:root {
+  --bg: #f6f5f2; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6a66;
+  --line: #e4e2dc; --accent: #c2581b; --good: #2f7d32; --warn: #b7791f;
+  --bad: #c0392b; --bar: #ece9e2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --panel: #1f1e1c; --text: #ecebe6; --muted: #9b9a94;
+    --line: #34332f; --accent: #e8793a; --good: #5cb85f; --warn: #e0a43b;
+    --bad: #e2574a; --bar: #2c2b28;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header, main { max-width: 1040px; margin: 0 auto; padding: 0 16px; }
+header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding-top: 18px; padding-bottom: 6px;
+}
+h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
+h1 span { color: var(--accent); }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+  color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+.sub { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: var(--bar);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.ok .dot { background: var(--good); }
+.warn .dot { background: var(--warn); }
+.bad .dot { background: var(--bad); }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; margin: 12px 0;
+}
+.stat .label { color: var(--muted); font-size: 13px; }
+.stat .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat .value small { font-size: 15px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+.stat .note { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+svg.spark { width: 100%; height: 70px; display: block; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 12px; color: var(--muted); font-weight: 600; border-top: 0; }
+th:first-child, td:first-child { text-align: left; }
+.scroll { overflow-x: auto; }
+.meter { height: 6px; background: var(--bar); border-radius: 3px; margin-top: 4px; min-width: 70px; }
+.meter i { display: block; height: 100%; border-radius: 3px; background: var(--good); }
+.t-ok { color: var(--good); } .t-warn { color: var(--warn); } .t-bad { color: var(--bad); }
+.muted { color: var(--muted); }
+.fans { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+.banner { display: none; background: var(--bad); color: #fff; padding: 8px 12px;
+  border-radius: 8px; margin: 12px 0; font-weight: 600; }
+footer { max-width: 1040px; margin: 8px auto 28px; padding: 0 16px; font-size: 13px; color: var(--muted); }
+footer a { color: var(--muted); }
+details pre { overflow: auto; font-size: 12px; max-height: 360px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>Mujina</span> <span id="host" class="sub"></span></h1>
+  <span id="state" class="pill"><span class="dot"></span><span>Connecting</span></span>
+  <span class="spacer"></span>
+  <span id="meta" class="sub"></span>
+</header>
+<main>
+  <div id="banner" class="banner"></div>
+
+  <section class="card">
+    <div class="grid">
+      <div class="stat"><div class="label">Hashrate</div><div class="value" id="hr">–</div><div class="note" id="hr-note"></div></div>
+      <div class="stat"><div class="label">Hottest chip</div><div class="value" id="temp">–</div><div class="note" id="temp-note"></div></div>
+      <div class="stat"><div class="label">Fans</div><div class="value" id="fan">–</div><div class="note" id="fan-note"></div></div>
+      <div class="stat"><div class="label">Shares</div><div class="value" id="shares">–</div><div class="note" id="shares-note"></div></div>
+    </div>
+    <svg class="spark" id="spark" viewBox="0 0 600 70" preserveAspectRatio="none" aria-label="Recent hashrate"></svg>
+    <div class="note muted" style="font-size:12px">Recent hashrate</div>
+  </section>
+
+  <section class="card" id="boards-card">
+    <h2>Boards</h2>
+    <div class="scroll"><table id="threads"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Fans</h2>
+    <div class="fans" id="fans"></div>
+  </section>
+
+  <section class="card">
+    <h2>Pools</h2>
+    <div class="scroll"><table id="pools"></table></div>
+  </section>
+
+  <section class="card">
+    <details><summary class="muted">Raw data</summary><pre id="raw"></pre></details>
+  </section>
+</main>
+<footer>
+  Updates every 10 seconds while this page is open.
+  <a href="/swagger-ui">API explorer</a> ·
+  <a href="/api/v0/miner">JSON</a>
+</footer>
+<script>
+"use strict";
+// The miner refreshes its telemetry every 10 seconds.
+const POLL_MS = 10000;
+const HISTORY = 360; // one hour of samples
+const history = [];
+let last = null, timer = null, polling = false, failures = 0;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+function rate(h) {
+  if (!h) return ["0", "H/s"];
+  const units = ["H/s", "kH/s", "MH/s", "GH/s", "TH/s", "PH/s"];
+  let i = 0;
+  while (h >= 1000 && i < units.length - 1) { h /= 1000; i++; }
+  return [h >= 100 ? h.toFixed(0) : h >= 10 ? h.toFixed(1) : h.toFixed(2), units[i]];
+}
+const rateText = h => rate(h).join(" ");
+function duration(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m ${Math.floor(s % 60)}s`;
+}
+function tempClass(c) { return c == null ? "muted" : c >= 90 ? "t-bad" : c >= 80 ? "t-warn" : "t-ok"; }
+const tempText = c => c == null ? "–" : `${c.toFixed(0)} °C`;
+const count = n => Number(n || 0).toLocaleString();
+/** "47" for one value, "47–52" for a range. */
+function span(vals, fmt) {
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  return lo === hi ? fmt(lo) : `${fmt(lo)}–${fmt(hi)}`;
+}
+
+const maxOf = vals => { const v = vals.filter(x => x != null); return v.length ? Math.max(...v) : null; };
+// Chip sensors are named like "asic", "chip-0" or "chain6-chip"; board
+// sensors like "vr", "pcb-left" or "chain6-board".
+const isChip = n => n === "asic" || n.startsWith("chip") || n.endsWith("-chip");
+const isBoard = n => n === "vr" || n.startsWith("pcb") || n.endsWith("-board");
+const compact = s => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** Readings a board reports about itself: chip and board temperatures,
+ *  core voltage and measured power. */
+function boardSensors(b) {
+  const temps = b.temperatures || [];
+  const chip = maxOf(temps.filter(t => isChip(t.name)).map(t => t.temperature_c));
+  const pcb = maxOf(temps.filter(t => isBoard(t.name)).map(t => t.temperature_c));
+  const powers = b.powers || [];
+  const core = powers.find(p => p.name === "core");
+  const volts = core ? core.voltage_v
+    : powers.length === 1 ? powers[0].voltage_v : null;
+  const input = powers.find(p => p.name === "input" && p.power_w != null);
+  const measured = powers.map(p => p.power_w).filter(w => w != null);
+  const watts = input ? input.power_w : measured.length ? measured.reduce((a, w) => a + w, 0) : null;
+  return {chip, pcb, volts, watts};
+}
+
+/** Readings that belong to one hash thread: sensors named "<chain>-chip"
+ *  or "<chain>-board" and a power rail named "<chain>", where the thread's
+ *  name ends in that chain ("chain6-chip" goes with "S9 chain 6"). */
+function threadSensors(b, t) {
+  const key = compact(t.name);
+  const owns = name => { const k = compact(name); return k !== "" && key.endsWith(k); };
+  const temps = (b.temperatures || []).filter(s => s.name.includes("-") && owns(s.name.slice(0, s.name.lastIndexOf("-"))));
+  const rail = (b.powers || []).find(p => owns(p.name));
+  return {
+    chip: maxOf(temps.filter(s => s.name.endsWith("-chip")).map(s => s.temperature_c)),
+    pcb: maxOf(temps.filter(s => s.name.endsWith("-board")).map(s => s.temperature_c)),
+    volts: rail ? rail.voltage_v : null,
+  };
+}
+
+function boardHashrate(m, b) {
+  if (b.threads.length) return b.threads.reduce((a, t) => a + t.hashrate, 0);
+  return m.boards.length === 1 ? m.hashrate : null;
+}
+
+function render(m) {
+  last = m;
+  const sys = m.system || {};
+  const models = [...new Set(m.boards.map(b => b.model))].join(", ");
+  $("host").textContent = sys.hostname || "";
+  document.title = sys.hostname ? `Mujina · ${sys.hostname}` : "Mujina";
+  $("meta").textContent = [models, sys.version && `v${sys.version}`, `up ${duration(m.uptime_secs)}`]
+    .filter(Boolean).join(" · ");
+
+  const pools = (m.sources || []).filter(s => s.url);
+  const poolDown = pools.length && pools.every(p => p.connected === false);
+  let state, cls;
+  if (!m.boards.length) { state = "No boards"; cls = "bad"; }
+  else if (poolDown) { state = "No pool connection"; cls = "warn"; }
+  else if (!m.hashrate) { state = "Starting"; cls = "warn"; }
+  else { state = "Mining"; cls = "ok"; }
+  $("state").className = "pill " + cls;
+  $("state").lastElementChild.textContent = state;
+
+  const [hv, hu] = rate(m.hashrate);
+  $("hr").innerHTML = `${hv}<small>${hu}</small>`;
+  $("hr-note").textContent = "estimated from shares found";
+
+  const sensors = m.boards.map(boardSensors);
+  const chips = sensors.map(s => s.chip).filter(c => c != null);
+  const hottest = chips.length ? Math.max(...chips) : null;
+  $("temp").innerHTML = hottest == null ? "–" : `<span class="${tempClass(hottest)}">${hottest.toFixed(0)}<small>°C</small></span>`;
+  const pcbs = m.boards.flatMap(b => (b.temperatures || []).filter(t => isBoard(t.name)))
+    .map(t => t.temperature_c).filter(c => c != null);
+  $("temp-note").textContent = pcbs.length ? `board ${span(pcbs, c => c.toFixed(0))} °C` : "";
+
+  const fans = m.boards.flatMap(b => b.fans);
+  const pct = fans.map(f => f.percent).filter(p => p != null);
+  // A tachometer at 0 rpm is an empty fan header or a stopped fan.
+  const rpm = fans.map(f => f.rpm).filter(r => r);
+  $("fan").innerHTML = pct.length ? `${Math.max(...pct)}<small>%</small>` : "–";
+  $("fan-note").textContent = rpm.length ? `${span(rpm, r => r.toLocaleString())} rpm` : "";
+
+  const acc = pools.reduce((a, p) => a + (p.accepted_shares || 0), 0);
+  const rej = pools.reduce((a, p) => a + (p.rejected_shares || 0), 0);
+  $("shares").textContent = count(acc);
+  const notes = [];
+  if (rej) notes.push(`${count(rej)} rejected (${(100 * rej / (acc + rej)).toFixed(2)}%)`);
+  notes.push(`${count(m.shares_submitted)} submitted`);
+  $("shares-note").textContent = notes.join(" · ");
+
+  drawSpark();
+
+  let html = `<tr><th>Board</th><th>Hashrate</th><th>Chip temp</th><th>Board temp</th><th>Core</th><th>Power</th></tr>`;
+  m.boards.forEach((b, i) => {
+    const s = sensors[i];
+    const hr = boardHashrate(m, b);
+    html += `<tr><td>${esc(b.model)} <span class="muted">${esc(b.name)}</span></td>
+      <td>${hr == null ? "–" : rateText(hr)}</td>
+      <td class="${tempClass(s.chip)}">${tempText(s.chip)}</td>
+      <td>${tempText(s.pcb)}</td>
+      <td>${s.volts == null ? "–" : s.volts.toFixed(2) + " V"}</td>
+      <td>${s.watts == null ? "–" : s.watts.toFixed(1) + " W"}</td></tr>`;
+    if (b.threads.length > 1) {
+      for (const t of b.threads) {
+        const ts = threadSensors(b, t);
+        html += `<tr><td class="muted">&nbsp;&nbsp;${esc(t.name)}${t.is_active ? "" : " (idle)"}</td>
+          <td class="muted">${rateText(t.hashrate)}</td>
+          <td class="${tempClass(ts.chip)}">${tempText(ts.chip)}</td>
+          <td>${tempText(ts.pcb)}</td>
+          <td>${ts.volts == null ? "–" : ts.volts.toFixed(2) + " V"}</td><td></td></tr>`;
+      }
+    }
+  });
+  if (!m.boards.length) html += `<tr><td colspan="6" class="muted">No boards found yet.</td></tr>`;
+  $("threads").innerHTML = html;
+
+  $("fans").innerHTML = fans.length ? fans.map(f =>
+    `<div><b>${esc(f.name)}</b> <span class="muted">${f.rpm == null ? "no reading" : f.rpm ? f.rpm.toLocaleString() + " rpm" : "not turning"}${f.percent == null || f.rpm === 0 ? "" : " · " + f.percent + "%"}</span></div>`
+  ).join("") : `<span class="muted">No fans reported.</span>`;
+
+  let p = `<tr><th>Pool</th><th>Status</th><th>Accepted</th><th>Rejected</th><th>Difficulty</th></tr>`;
+  for (const s of pools) {
+    const st = s.connected == null ? '<span class="muted">–</span>' : s.connected ? '<span class="t-ok">connected</span>' : '<span class="t-bad">offline</span>';
+    p += `<tr><td>${esc(s.url)}</td><td>${st}</td><td>${count(s.accepted_shares)}</td><td>${count(s.rejected_shares)}</td><td>${s.difficulty == null ? "–" : count(s.difficulty)}</td></tr>`;
+  }
+  if (!pools.length) p += `<tr><td colspan="5" class="muted">No pool configured.</td></tr>`;
+  $("pools").innerHTML = p;
+
+  if ($("raw").parentElement.open) $("raw").textContent = JSON.stringify(m, null, 2);
+}
+
+function drawSpark() {
+  const svg = $("spark");
+  if (history.length < 2) { svg.innerHTML = ""; return; }
+  const max = Math.max(...history) * 1.1 || 1;
+  const step = 600 / (HISTORY - 1);
+  const x0 = 600 - (history.length - 1) * step;
+  const pts = history.map((h, i) => `${(x0 + i * step).toFixed(1)},${(68 - 66 * h / max).toFixed(1)}`);
+  const s = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  svg.innerHTML = s;
+}
+
+async function poll() {
+  clearTimeout(timer);
+  if (document.hidden || polling) return;
+  polling = true;
+  try {
+    const r = await fetch("/api/v0/miner", {cache: "no-store"});
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const m = await r.json();
+    history.push(m.hashrate);
+    if (history.length > HISTORY) history.shift();
+    render(m);
+    failures = 0;
+    $("banner").style.display = "none";
+  } catch (e) {
+    failures++;
+    $("banner").textContent = `Can't reach the miner (${e.message}). Retrying…`;
+    $("banner").style.display = "block";
+    $("state").className = "pill bad";
+    $("state").lastElementChild.textContent = "Unreachable";
+  } finally {
+    polling = false;
+  }
+  // Back off while the miner is unreachable, up to a minute.
+  timer = setTimeout(poll, Math.min(60000, POLL_MS * Math.pow(2, Math.min(failures, 4))));
+}
+
+$("raw").parentElement.addEventListener("toggle", () => last && render(last));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+poll();
+</script>
+</body>
+</html>
