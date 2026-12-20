@@ -67,6 +67,13 @@ formatting and unit conversion.
 Percentage fields (`percent`, `target_percent`) are integers
 0--100.
 
+### Pool shares
+
+Each source reports `accepted_shares` and `rejected_shares`, counted
+since the miner started. A source with a pool connection also reports
+`connected`, which turns true once the pool sends its first job and
+false when the connection drops.
+
 ### Naming
 
 Boards and sources are identified by a URL-friendly `name` field
