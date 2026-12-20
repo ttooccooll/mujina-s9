@@ -20,11 +20,6 @@ S9, and on both full machines it out-hashed Braiins OS.
 | Same S9, Dec 19 | the same | 12.67 TH/s | 13.60 TH/s | +7 % |
 | S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.49 TH/s | +2 % |
 | Same board, per-chip tuner | | 4.41 TH/s | 5.37 TH/s | +22 % |
-| S9i, one working board of three | Braiins OS 21.09 | 2.69 TH/s | 4.34 TH/s at 600 MHz, 8.6 V | +61 % |
-
-The second S9i has two dead boards, and stock Braiins OS takes up to
-20 minutes to settle on it after each restart, so its row compares one
-working board on each firmware.
 
 Each figure leaves out the first five minutes of its run, while the
 hashrate estimates settle, and comes from the miner's own API, recorded
@@ -64,9 +59,11 @@ with each chip at its own clock, from 443 to 663 MHz and 594 MHz on
 average. A single clock for every chip has to suit the weakest chip,
 which is why Mujina's flat clocks lose hashrate as the voltage comes
 down. Per-chip clocks are the way to close that gap. Mujina running
-Braiins OS's own per-chip clocks at 8.3 V gave 12.28 TH/s with the
-chips at 80 °C and the fans at 27 %; that state has not been metered
-yet, so no efficiency figure is given for it. For
+Braiins OS's own per-chip clocks at 8.3 V held 11.9 TH/s over six
+hours with the chips at 80 °C and the fans at 27 %, 3 to 6 % below
+stock's hashrate on the same clocks, because Mujina needed a little
+more voltage for them. That state has not been metered, so no
+efficiency figure is given for it. For
 reference, the Hashrate Index lists the stock S9 at about 98 J/TH.
 
 
