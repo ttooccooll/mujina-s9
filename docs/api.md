@@ -74,6 +74,14 @@ since the miner started. A source with a pool connection also reports
 `connected`, which turns true once the pool sends its first job and
 false when the connection drops.
 
+### Identity
+
+The miner snapshot's `system` section gives Mujina's `version`, the
+machine's `hostname`, and the `mac` address of its network interface
+(the one on the default route if there is one). Interfaces not backed
+by a device, such as bridges and tunnels, are skipped. `hostname` and
+`mac` are null when they cannot be read.
+
 ### Naming
 
 Boards and sources are identified by a URL-friendly `name` field

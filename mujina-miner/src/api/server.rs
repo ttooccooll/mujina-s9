@@ -17,6 +17,7 @@ use utoipa_swagger_ui::SwaggerUi;
 use super::{
     commands::SchedulerCommand,
     registry::{BoardRegistration, BoardRegistry},
+    system::SystemIdentity,
     v0,
 };
 use crate::api_client::types::MinerTelemetry;
@@ -34,6 +35,7 @@ pub(crate) struct SharedState {
     pub miner_telemetry_rx: watch::Receiver<MinerTelemetry>,
     pub board_registry: Arc<Mutex<BoardRegistry>>,
     pub scheduler_cmd_tx: mpsc::Sender<SchedulerCommand>,
+    pub system: Arc<SystemIdentity>,
 }
 
 impl SharedState {
@@ -46,6 +48,7 @@ impl SharedState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .boards();
+        telemetry.system = self.system.get();
         telemetry
     }
 }
@@ -115,6 +118,7 @@ pub(crate) fn build_router(
         miner_telemetry_rx,
         board_registry,
         scheduler_cmd_tx,
+        system: Arc::new(SystemIdentity::new()),
     };
 
     let (router, api) = OpenApiRouter::new()
@@ -354,6 +358,15 @@ mod tests {
 
         let source: SourceTelemetry = serde_json::from_str(&body).unwrap();
         assert_eq!(source.difficulty, Some(2048.5));
+    }
+
+    #[tokio::test]
+    async fn miner_reports_system_identity() {
+        let fixtures = build_test_router(MinerTelemetry::default(), vec![]);
+        let (status, body) = get(fixtures.router.clone(), "/api/v0/miner").await;
+        assert_eq!(status, 200);
+        let state: MinerTelemetry = serde_json::from_str(&body).unwrap();
+        assert_eq!(state.system.version, env!("CARGO_PKG_VERSION"));
     }
 
     #[tokio::test]

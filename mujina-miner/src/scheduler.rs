@@ -281,6 +281,8 @@ impl Scheduler {
             shares_submitted: self.stats.shares_submitted,
             paused: self.paused,
             boards: vec![],
+            // Filled in by the API server.
+            system: Default::default(),
             sources: self
                 .sources
                 .values()
