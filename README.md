@@ -1,5 +1,7 @@
 # mujina-miner
 
+> This is a fork of mainline Mujina ([256foundation/mujina](https://github.com/256foundation/mujina)) that adds Antminer S9 support. It is not mainline or a Mujina distribution, and its work is meant to go upstream.
+
 Open-source Bitcoin mining firmware.
 
 ## Why Mujina
