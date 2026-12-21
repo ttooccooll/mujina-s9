@@ -57,10 +57,50 @@ inventory::submit! {
     }
 }
 
-/// First reset line, for connector 1; connector `n` uses `+ n - 1`.
-const RESET_GPIO_BASE: u32 = 888;
-/// First plug-detect line; high when a hashboard is plugged in.
+/// The FPGA's GPIO block that drives the hashboard reset lines. Line 4
+/// resets connector 1, and line `n + 3` resets connector `n`.
+const RESET_GPIO_BLOCK: &str = "41210000";
+const RESET_GPIO_OFFSET: u32 = 4;
+/// The FPGA's GPIO block that reads the plug-detect lines. Line `n - 1`
+/// is high when a hashboard is in connector `n`.
+const PLUG_GPIO_BLOCK: &str = "41200000";
+/// Where Braiins OS's kernel numbers those blocks. Newer kernels number
+/// them differently, so these are used only when the blocks can't be
+/// found by address.
+const RESET_GPIO_BASE: u32 = 884;
 const PLUG_GPIO_BASE: u32 = 897;
+
+/// The sysfs number of the first line of the GPIO block at `address`,
+/// found by the block's label or device name under `root`.
+fn gpio_block_base(root: &std::path::Path, address: &str) -> Option<u32> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("gpiochip") {
+            continue;
+        }
+        let dir = entry.path();
+        let label = std::fs::read_to_string(dir.join("label")).unwrap_or_default();
+        let device = std::fs::read_link(dir.join("device"))
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if label.contains(address) || device.contains(address) {
+            return std::fs::read_to_string(dir.join("base"))
+                .ok()?
+                .trim()
+                .parse()
+                .ok();
+        }
+    }
+    None
+}
+
+/// First reset line and first plug-detect line, for connector 1.
+fn gpio_bases(root: &std::path::Path) -> (u32, u32) {
+    let reset = gpio_block_base(root, RESET_GPIO_BLOCK).unwrap_or(RESET_GPIO_BASE);
+    let plug = gpio_block_base(root, PLUG_GPIO_BLOCK).unwrap_or(PLUG_GPIO_BASE);
+    (reset + RESET_GPIO_OFFSET, plug)
+}
 
 /// Fan floor while the boards warm up.
 const WARM_UP_PERCENT: u8 = 60;
@@ -156,9 +196,10 @@ fn linux_parts(config: &S9Config) -> Result<S9Parts<crate::asic::bm1387::fpga::u
     use crate::hw_trait::linux::{LinuxI2c, SysfsGpio};
 
     let gpio = SysfsGpio::new(&config.gpio_root);
+    let (reset_base, plug_base) = gpio_bases(&config.gpio_root);
     let mut chains = Vec::new();
     for &index in &config.chains {
-        let line = PLUG_GPIO_BASE + u32::from(index) - 1;
+        let line = plug_base + u32::from(index) - 1;
         let plug = gpio
             .pin(line)
             .with_context(|| format!("plug pin of chain {index} (gpio {line})"))?;
@@ -168,7 +209,7 @@ fn linux_parts(config: &S9Config) -> Result<S9Parts<crate::asic::bm1387::fpga::u
         }
         let windows =
             ChainWindows::open(index).with_context(|| format!("FPGA windows of chain {index}"))?;
-        let mut reset = gpio.pin(RESET_GPIO_BASE + u32::from(index) - 1)?;
+        let mut reset = gpio.pin(reset_base + u32::from(index) - 1)?;
         reset.set_output(PinValue::Low)?;
         chains.push(ChainParts {
             index,
@@ -778,6 +819,33 @@ mod tests {
     use crate::job_source::GeneralPurposeBits;
     use crate::peripheral::s9_pic::EXPECTED_VERSION;
     use crate::peripheral::s9_pic::fake::{FakePicBus, FakePicHandle};
+
+    #[test]
+    fn gpio_blocks_found_by_address() {
+        let root = std::env::temp_dir().join(format!("s9-gpio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let chip = |name: &str, label: &str, base: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("label"), format!("{label}\n")).unwrap();
+            std::fs::write(dir.join("base"), format!("{base}\n")).unwrap();
+        };
+        // Neither block present: Braiins OS's numbers.
+        assert_eq!(gpio_bases(&root), (888, 897));
+        // Braiins OS's kernel labels the blocks by device-tree path.
+        chip("gpiochip884", "/amba_pl/gpio@41210000", "884");
+        chip("gpiochip897", "/amba_pl/gpio@41200000", "897");
+        assert_eq!(gpio_bases(&root), (888, 897));
+        // Linux 6.6 names them by device and numbers from 512 up.
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        chip("gpiochip512", "zynq_gpio", "512");
+        chip("gpiochip630", "41200000.gpio", "630");
+        chip("gpiochip639", "41210000.gpio", "639");
+        assert_eq!(gpio_bases(&root), (643, 630));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     struct NoReset;
     #[async_trait]
