@@ -15,11 +15,19 @@ S9, and on both full machines it out-hashed Braiins OS.
 
 | Machine | Stock firmware | Stock | Mujina, 650 MHz, 8.8 V | Difference |
 |---|---|---|---|---|
-| S9i, three boards, 24 hours | Braiins OS 21.04, autotuner at 800 W | 10.37 TH/s | 13.94 TH/s | +34 % |
+| S9i, three boards, 24 hours | Braiins OS 21.04, autotuner at 800 W | 10.37 to 10.9 TH/s | 13.94 TH/s | +28 to +34 % |
 | S9, three boards, Dec 18 | Braiins OS 22.08.1 from SD card, autotuner at 1000 W | 11.23 TH/s | 12.89 TH/s | +15 % |
 | Same S9, Dec 19 | the same | 12.67 TH/s | 13.60 TH/s | +7 % |
 | S9, one board | Braiins OS 22.08.1 | 4.41 TH/s | 4.49 TH/s | +2 % |
 | Same board, per-chip tuner | | 4.41 TH/s | 5.37 TH/s | +22 % |
+| S9i, one working board of three | Braiins OS 21.09 | 2.69 TH/s | 4.36 TH/s at 600 MHz, 8.6 V | +62 % |
+
+Stock Braiins OS on the S9i gave 10.37 TH/s on Dec 18 and 10.3 to 10.9
+TH/s on Dec 20 as its autotuner settled again after a restart, so the
+S9i's lead is given as a range. The second S9i has two dead boards, so
+its row compares the one working board on each firmware; its Mujina
+figure comes from a 4.9-hour run on the pool with 146 shares accepted
+and none rejected.
 
 Each figure leaves out the first five minutes of its run, while the
 hashrate estimates settle, and comes from the miner's own API, recorded
@@ -38,8 +46,8 @@ Wall power on the plain three-board S9, read on a Kill A Watt by the
 outlet at 113.9 V, so it includes the power supply and the fans. Each
 reading was taken in a 10-minute window after 5 minutes of settling,
 two or three readings per window, and the hashrate is the miner's own
-figure over the same window. All Mujina points are untuned: every chip
-at the same clock.
+figure over the same window. Untuned points run every chip at the same
+clock; tuned points let Mujina set each chip's clock.
 
 | Setting | TH/s | Watts | J/TH |
 |---|---|---|---|
@@ -48,6 +56,11 @@ at the same clock.
 | Mujina, 600 MHz, 8.8 V | 12.48 | 1,205 to 1,208 | 97 |
 | Mujina, 600 MHz, 8.4 V | 11.22 | 1,072 to 1,073 | 96 |
 | Mujina, 550 MHz, 8.4 V | 11.43 | 1,006 to 1,007 | 88 |
+| Mujina, per-chip tuner, 8.2 V | 11.18 | 968 | 87 |
+| Mujina, per-chip tuner from a flat 550 MHz, 8.3 V, 1.4 hours in | 10.79 | 993 to 999 | 92 |
+
+The 550 MHz, 8.4 V point was read again on Dec 20 after three hours
+and gave the same 88 J/TH (11.42 TH/s at 1,010 W).
 
 A run at 550 MHz and 8.2 V was stopped: the machine fell to 8.07
 TH/s, so that voltage is too low for a flat clock on this
@@ -83,8 +96,7 @@ reference, the Hashrate Index lists the stock S9 at about 98 J/TH.
   build for 24 hours at 650 MHz and 8.8 V: 13.94 TH/s, 2,182 shares
   accepted and none rejected, no hardware errors on any chain, no
   restarts, and all three chains up on the first try. The hottest chip
-  peaked at an estimated 96 °C with the fans at full speed. Stock
-  Braiins OS on the same machine gave 10.37 TH/s afterwards.
+  peaked at an estimated 96 °C with the fans at full speed.
 - Stock Braiins OS on the plain S9 gave 11.23 TH/s on Dec 18 and 12.67
   TH/s on Dec 19, on the same machine and settings, so Mujina's lead over
   stock is shown for both days rather than the better one.
