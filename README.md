@@ -1,5 +1,7 @@
 # mujina-minerd for the Antminer S9: trial build
 
+> This is a fork of mainline Mujina ([256foundation/mujina](https://github.com/256foundation/mujina)) that adds Antminer S9 support. It is not mainline or a Mujina distribution, and its work is meant to go upstream.
+
 Static armv7 musl build of `mujina-minerd`, made with `just build-s9`
 from the `s9` branch at c9a51eb.
 SHA256SUMS has its checksum.
