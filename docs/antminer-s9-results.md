@@ -125,6 +125,17 @@ start picks up where the last one stopped.
   at 80 °C and the fans at 30 to 38 %, against 13.60 TH/s, 89 to 92 °C
   and full fans untuned at 650 MHz. Three hours was not long enough
   to reach this machine's ceiling from 550 MHz.
+- Longer tuner runs show it overshoots. On the three-board S9 at 8.3 V,
+  starting every chip at 550 MHz, the board peaked at 10.7 TH/s in the
+  first three hours with the chips near 605 MHz. The tuner then kept
+  pushing some chips up to its 650 MHz cap and others down to its
+  450 MHz floor, and by the 14th hour the board had slid to 9.4 TH/s,
+  below the 11.4 TH/s that a plain 550 MHz clock gives. The run itself
+  was clean (938 shares, one rejected as a duplicate, chips at 80 °C).
+  On the one-board S9 with the cap at 655 MHz it climbed to 4.61 TH/s,
+  then eased back to 4.43 over 11 hours, level with stock and 10 °C
+  cooler. The fix, a rule that judges the whole board rather than each
+  chip alone, is on the list below.
 
 ## Running quieter, as a heater
 
@@ -216,7 +227,11 @@ has the details, the settings and the four-hour soak setup.
 
 ## Still to do
 
-- Meter the per-chip tuned state at low voltage against stock's 80 J/TH.
+- Stop the per-chip tuner overshooting: judge a step by the whole
+  board's hashrate, not each chip on its own.
+- Leave dead chains out of the scheduler: on the S9i with two dead
+  boards, retrying them stalled the scheduler for about 43 seconds in
+  every 337.
 - Run for days, with per-chip tuning on (`MUJINA_S9_TUNE=1`), long
   enough for a three-board machine to reach its ceiling.
 - Two items for Mujina itself, outside the S9 code: the hashrate
