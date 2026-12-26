@@ -25,9 +25,10 @@
 //!
 //! The four board sensors read the PCB, which runs about 17 C cooler
 //! than the chips. While the fan's `target_duty_percent` is unset, the
-//! fans run at full. At `pcb_temperature_fault_c`, or with fewer than
-//! two sensors answering, the board stops the chain and runs the fans
-//! at full until a client clears the fault.
+//! fans run at full. Above `pcb_temperature_throttle_c` the board
+//! lowers the thread's power ceiling. At `pcb_temperature_fault_c`, or
+//! with fewer than two sensors answering, it stops the chain and runs
+//! the fans at full until a client clears the fault.
 
 mod linux;
 mod pic;
@@ -59,17 +60,14 @@ use super::{
 use crate::{
     asic::{
         bm13xx::{
-            self, chip_config,
-            peripherals::{BoardPeripherals, unlimited_power},
-            register::ChipModel,
-            thread::BM13xxThread,
-            topology::TopologySpec,
+            self, chip_config, peripherals::BoardPeripherals, register::ChipModel,
+            thread::BM13xxThread, topology::TopologySpec,
         },
         hash_thread::{HashThread, ThreadAttributes},
     },
     peripheral::fan::FanAttributes,
     regulator::{Constraints, Driver, DriverError, RampRate, Regulator},
-    systree::{Cursor, Fault, Report, Setting, WriteGuard},
+    systree::{Cursor, Fault, Report, Setting, WriteGuard, in_range},
     tracing::prelude::*,
     transport::serial::{SerialStream, TracingReader},
     types::{Ratio, Temperature, Voltage},
@@ -163,6 +161,16 @@ const MIN_SENSORS: usize = 2;
 /// the chips.
 const PCB_FAULT: Temperature = Temperature::from_celsius(55.0);
 
+/// Default PCB temperature above which the board throttles power.
+const PCB_THROTTLE: Temperature = Temperature::from_celsius(52.0);
+
+/// Lowest PCB throttle temperature a client may configure.
+const PCB_THROTTLE_MIN: Temperature = Temperature::from_celsius(35.0);
+
+/// Least margin in degrees C between the throttle and fault
+/// temperatures, so throttling can settle before a fault.
+const PCB_THROTTLE_HEADROOM_C: f32 = 3.0;
+
 /// Fan duty while no client sets one, in percent.
 ///
 /// Nothing holds the board's temperature yet, so the fans run at full.
@@ -178,6 +186,19 @@ const FAN_FLOOR_PERCENT: u8 = 30;
 /// A pass reads four sensors through the PIC, each read a write and a
 /// read with a 50 ms wait after each, so the bus is slow.
 const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Power ceiling change per pass for each degree C the hottest sensor
+/// sits from the throttle temperature.
+///
+/// The PCB lags the chips by tens of seconds, so the ceiling creeps
+/// rather than jumps.
+const CEILING_GAIN_PER_C: f32 = 0.005;
+
+/// Least power ceiling change before the hash thread is told.
+///
+/// On a 12 V rail one ramp step of the clock is about 0.01 of full
+/// power, so the ceiling moves the clock a step at a time.
+const CEILING_DEADBAND: f32 = 0.01;
 
 /// Consecutive failures between repeated warnings about one fault, so a
 /// dead sensor warns every 10 minutes rather than every pass.
@@ -267,7 +288,18 @@ async fn create(boards: Cursor) -> Result<BackplaneConnector> {
 
     let thread_attrs = ThreadAttributes::attach(&board.cursor().child("threads").child("0"));
     let (latch, run_signal) = FaultLatch::new(board.clone(), attrs.fault.clone());
-    let mut monitor = S19jProMonitor::new(pic, regulator.clone(), fans, attrs, latch);
+    let (power_ceiling_tx, power_ceiling_rx) = watch::channel(1.0);
+    let mut monitor = S19jProMonitor::new(
+        pic,
+        regulator.clone(),
+        fans,
+        attrs,
+        latch,
+        Throttle {
+            running: thread_attrs.power_fraction.clone(),
+            ceiling: power_ceiling_tx,
+        },
+    );
     // A board still hot from an earlier run stays stopped from the
     // start rather than after the passes it takes to judge.
     monitor.stop_if_hot(&readings).await;
@@ -286,7 +318,7 @@ async fn create(boards: Cursor) -> Result<BackplaneConnector> {
         BoardPeripherals {
             reset_line: Box::new(reset.clone()),
             regulator: regulator.consumer("hash thread"),
-            power_ceiling: unlimited_power(),
+            power_ceiling: power_ceiling_rx,
             run_signal,
         },
         thread_shutdown_rx,
@@ -389,6 +421,7 @@ struct S19jProAttributes {
     input_voltage: Report<Option<Voltage>>,
 
     pcb_fault: Setting<Temperature>,
+    pcb_throttle: Setting<Temperature>,
     fan: FanAttributes,
     fault: Fault<BoardFault>,
 }
@@ -419,6 +452,16 @@ impl S19jProAttributes {
         });
         Self {
             input_voltage: sys.report("input_voltage", None),
+            pcb_throttle: sys.setting_checked(
+                "pcb_temperature_throttle",
+                PCB_THROTTLE,
+                in_range(
+                    PCB_THROTTLE_MIN
+                        ..=Temperature::from_celsius(
+                            PCB_FAULT.as_degrees_c() - PCB_THROTTLE_HEADROOM_C,
+                        ),
+                ),
+            ),
             fan: FanAttributes::attach(&sys.child("fans").child("0")),
             pcb_temperatures,
             pcb_fault,
@@ -431,10 +474,29 @@ impl S19jProAttributes {
     fn write(&self) -> WriteGuard<'_> {
         self.board.write()
     }
+
+    /// Returns the throttle temperature in effect.
+    ///
+    /// Clamps the setting to [`PCB_THROTTLE_HEADROOM_C`] under the
+    /// fault temperature, so the board throttles before it stops even
+    /// when a client lowers the fault temperature alone.
+    fn throttle_in_effect(&self) -> Temperature {
+        below(
+            self.pcb_throttle.get(),
+            self.pcb_fault.get(),
+            PCB_THROTTLE_HEADROOM_C,
+        )
+    }
+}
+
+/// Returns `setting`, or `margin_c` under `limit` where that is lower.
+fn below(setting: Temperature, limit: Temperature, margin_c: f32) -> Temperature {
+    let highest = Temperature::from_celsius(limit.as_degrees_c() - margin_c);
+    if setting < highest { setting } else { highest }
 }
 
 /// Background task that reads the sensors, keeps the PIC's watchdog
-/// fed, drives the fans, and stops the chain when it runs hot.
+/// fed, drives the fans, and enforces thermal limits.
 struct S19jProMonitor<B: ByteBus + 'static, F: FanOutputs> {
     pic: SharedPic<B>,
     regulator: Regulator,
@@ -453,7 +515,19 @@ struct S19jProMonitor<B: ByteBus + 'static, F: FanOutputs> {
     /// Consecutive failed heartbeats.
     heartbeat_failures: u32,
 
+    /// Current thermal power ceiling in `0.0..=1.0`.
+    ceiling: f32,
+    throttle: Throttle,
     last_log: Instant,
+}
+
+/// What the monitor needs to throttle the hash thread.
+struct Throttle {
+    /// Share of full power the thread runs at.
+    running: Report<f32>,
+
+    /// Ceiling sent to the thread.
+    ceiling: watch::Sender<f32>,
 }
 
 impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
@@ -463,6 +537,7 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
         fans: F,
         attrs: S19jProAttributes,
         latch: FaultLatch,
+        throttle: Throttle,
     ) -> Self {
         Self {
             pic,
@@ -474,6 +549,8 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
             written: None,
             sensor_failures: [0; SENSORS.len()],
             heartbeat_failures: 0,
+            ceiling: 1.0,
+            throttle,
             last_log: Instant::now(),
         }
     }
@@ -512,8 +589,11 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
                 None
             }
         };
+        let hottest = hottest(&readings).map(|(_, t)| t);
+
         let duty = self.drive_fans(powered);
         self.publish(&readings, input_voltage, duty);
+        self.cap_power(hottest);
 
         const LOG_INTERVAL: Duration = Duration::from_secs(30);
         if self.last_log.elapsed() >= LOG_INTERVAL {
@@ -527,6 +607,7 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
                 outlet_2_c = ?degrees(3),
                 fan_percent = ?duty,
                 vin_v = ?input_voltage.map(|v| v.volts()),
+                ceiling = self.ceiling,
                 "Board status"
             );
         }
@@ -681,6 +762,48 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
             fan_duty.map(|p| Ratio::from_percent(f32::from(p))),
         );
     }
+
+    /// Steps the thermal power ceiling and tells the hash thread when
+    /// it has moved by [`CEILING_DEADBAND`] or reached an end.
+    ///
+    /// A ceiling above the share the thread runs at caps nothing, so a
+    /// board that runs hot starts the ceiling from that share. Moves
+    /// that stay above it are not sent, except the last one to 1.0.
+    /// Leaves the ceiling where it is without a reading, since missing
+    /// readings stop the chain on their own.
+    fn cap_power(&mut self, hottest: Option<Temperature>) {
+        let running = self.throttle.running.get();
+        if let Some(t) = hottest {
+            let throttle = self.attrs.throttle_in_effect();
+            let from = if t > throttle {
+                self.ceiling.min(running)
+            } else {
+                self.ceiling
+            };
+            self.ceiling = next_ceiling(from, t, throttle);
+        }
+        let ceiling = self.ceiling;
+        let last = *self.throttle.ceiling.borrow();
+        // A step of exactly the deadband counts, whatever the rounding.
+        let moved = (ceiling - last).abs() >= CEILING_DEADBAND - 1e-6
+            || (ceiling == 0.0 && last != 0.0)
+            || (ceiling == 1.0 && last != 1.0);
+        let caps = |c: f32| c < running;
+        if moved && (caps(ceiling) || caps(last) || ceiling == 1.0) {
+            if caps(ceiling) {
+                warn!(
+                    hottest_c = ?hottest.map(Temperature::as_degrees_c),
+                    ceiling,
+                    running,
+                    "Board over its throttle temperature; capping the thread's power"
+                );
+            } else {
+                info!(ceiling, "Board cap lifted");
+            }
+            // The hash thread may have exited.
+            let _ = self.throttle.ceiling.send(ceiling);
+        }
+    }
 }
 
 /// Returns the hottest readable sensor.
@@ -711,6 +834,12 @@ fn judge_pass(
     let blind =
         (powered && readable < MIN_SENSORS).then(|| ThermalStop::unknown(ALL_SENSORS, pcb_fault));
     bad_passes.count(hot.or(blind))
+}
+
+/// Computes the next power ceiling in `0.0..=1.0` after one pass.
+fn next_ceiling(current: f32, hottest: Temperature, throttle: Temperature) -> f32 {
+    let over = hottest.as_degrees_c() - throttle.as_degrees_c();
+    (current - CEILING_GAIN_PER_C * over).clamp(0.0, 1.0)
 }
 
 /// Hardware handles and tasks owned by an S19j Pro board.

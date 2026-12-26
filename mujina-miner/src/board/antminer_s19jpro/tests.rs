@@ -8,10 +8,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::pic::{Pic, tests::SimPic};
 use super::{
-    FanOutputs, MODEL, PCB_FAULT, S19jProAttributes, S19jProMonitor, SENSORS, Sensor, fixed_rail,
-    judge_pass,
+    FanOutputs, MODEL, PCB_FAULT, PCB_THROTTLE, PCB_THROTTLE_MIN, S19jProAttributes,
+    S19jProMonitor, SENSORS, Sensor, Throttle, below, fixed_rail, judge_pass, next_ceiling,
 };
 use crate::asic::bm13xx::{chip_config, peripherals::RunSignal};
+use crate::asic::hash_thread::ThreadAttributes;
 use crate::board::fault::{BadPasses, BoardFault, FaultLatch};
 use crate::board::testing::BoardInTree;
 use crate::regulator::{Error as RegulatorError, Regulator};
@@ -68,6 +69,8 @@ struct Monitored {
     regulator: Regulator,
     monitor: S19jProMonitor<SimPic, FakeFans>,
     run_signal: watch::Receiver<RunSignal>,
+    ceiling: watch::Receiver<f32>,
+    thread: ThreadAttributes,
 }
 
 impl Monitored {
@@ -79,7 +82,19 @@ impl Monitored {
         let fans = FakeFans::new();
         let attrs = S19jProAttributes::attach(tree.board.clone(), "0x89".to_string());
         let (latch, run_signal) = FaultLatch::new(tree.board.clone(), attrs.fault.clone());
-        let monitor = S19jProMonitor::new(pic, regulator.clone(), fans.clone(), attrs, latch);
+        let (ceiling_tx, ceiling) = watch::channel(1.0);
+        let thread = ThreadAttributes::attach(&tree.board.cursor().child("threads").child("0"));
+        let monitor = S19jProMonitor::new(
+            pic,
+            regulator.clone(),
+            fans.clone(),
+            attrs,
+            latch,
+            Throttle {
+                running: thread.power_fraction.clone(),
+                ceiling: ceiling_tx,
+            },
+        );
         Self {
             tree,
             sim,
@@ -87,7 +102,16 @@ impl Monitored {
             regulator,
             monitor,
             run_signal,
+            ceiling,
+            thread,
         }
+    }
+
+    /// Reports the share of full power the thread runs at, as the
+    /// thread does.
+    fn thread_runs_at(&self, fraction: f32) {
+        let mut guard = self.thread.write();
+        guard.set(&self.thread.power_fraction, fraction);
     }
 
     fn powered(&self) -> bool {
@@ -186,6 +210,25 @@ fn one_sensor_alone_stops_a_powered_board() {
     assert_eq!(stop.reason, BoardFault::TemperatureUnknown);
 }
 
+#[test]
+fn the_ceiling_creeps_down_when_hot_and_back_up_when_cool() {
+    let throttle = PCB_THROTTLE;
+    let down = next_ceiling(1.0, celsius(54.0), throttle);
+    assert!((down - 0.99).abs() < 1e-6, "{down}");
+    let up = next_ceiling(0.5, celsius(42.0), throttle);
+    assert!((up - 0.55).abs() < 1e-6, "{up}");
+    assert_eq!(next_ceiling(1.0, celsius(30.0), throttle), 1.0);
+    assert_eq!(next_ceiling(0.01, celsius(80.0), throttle), 0.0);
+}
+
+#[test]
+fn limits_in_effect_keep_their_margins() {
+    // Settings under the margin stand.
+    assert_eq!(below(celsius(48.0), celsius(52.0), 2.0), celsius(48.0));
+    // A setting too near the limit gives way.
+    assert_eq!(below(celsius(52.0), celsius(45.0), 3.0), celsius(42.0));
+}
+
 /// Returns a test board's attributes and a check of whether a setting
 /// takes a temperature.
 fn settings() -> (BoardInTree, S19jProAttributes) {
@@ -203,6 +246,20 @@ fn the_fault_temperature_can_only_go_down() {
     let (tree, _attrs) = settings();
     assert!(takes(&tree, "pcb_temperature_fault_c", 50.0));
     assert!(!takes(&tree, "pcb_temperature_fault_c", 56.0));
+}
+
+#[test]
+fn the_throttle_stays_under_the_fault_temperature() {
+    let (tree, _attrs) = settings();
+    let setting = "pcb_temperature_throttle_c";
+    assert!(takes(&tree, setting, PCB_THROTTLE_MIN.as_degrees_c()));
+    assert!(takes(&tree, setting, PCB_THROTTLE.as_degrees_c()));
+    assert!(!takes(
+        &tree,
+        setting,
+        PCB_THROTTLE_MIN.as_degrees_c() - 1.0
+    ));
+    assert!(!takes(&tree, setting, PCB_FAULT.as_degrees_c()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -370,6 +427,40 @@ async fn a_client_duty_drives_the_fans_and_null_hands_them_back() {
         .unwrap();
     m.passes(1).await;
     assert_eq!(m.fans.last_write(), Some(100));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_board_over_its_throttle_temperature_caps_the_thread() {
+    let mut m = Monitored::new();
+    let _thread = m.power_on().await;
+    m.thread_runs_at(0.383);
+    // Over the 52 C throttle, under the 55 C fault.
+    m.sim.set_all_sensors(Some(54.0));
+    m.passes(1).await;
+    // The ceiling starts from where the thread runs, so the first pass
+    // already takes a step of the clock away.
+    let capped = *m.ceiling.borrow();
+    assert!((capped - 0.373).abs() < 1e-4, "{capped}");
+    m.passes(3).await;
+    let lower = *m.ceiling.borrow();
+    assert!((lower - 0.343).abs() < 1e-4, "{lower}");
+    assert_eq!(*m.run_signal.borrow(), RunSignal::Run);
+
+    m.sim.set_all_sensors(Some(40.0));
+    m.passes(20).await;
+    assert_eq!(*m.ceiling.borrow(), 1.0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cool_board_sends_no_ceiling() {
+    let mut m = Monitored::new();
+    let _thread = m.power_on().await;
+    m.thread_runs_at(0.383);
+    m.sim.set_all_sensors(Some(45.0));
+    let mut ceiling = m.ceiling.clone();
+    ceiling.borrow_and_update();
+    m.passes(20).await;
+    assert!(!ceiling.has_changed().unwrap());
 }
 
 #[tokio::test(start_paused = true)]
