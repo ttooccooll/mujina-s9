@@ -235,6 +235,9 @@ GitHub.
 
 - [Bitaxe Gamma Board Guide](mujina-miner/src/board/bitaxe_gamma.md):
   board hardware, firmware flashing, and Mujina integration
+- [Antminer S19j Pro Board Guide](mujina-miner/src/board/antminer_s19jpro.md):
+  one hashboard on the machine's own Amlogic control board, its
+  power controller, cooling, and settings
 
 ### Contributor reference
 
