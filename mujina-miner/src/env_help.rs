@@ -171,7 +171,7 @@ const GROUPS: &[EnvGroup] = &[
                           Nothing on those buses announces itself, so this \
                           declares the board.",
                 default: Some("unset declares no board"),
-                example: None,
+                example: Some("s19jpro-amlogic"),
             },
         ],
     },

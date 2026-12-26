@@ -1,3 +1,4 @@
+pub(crate) mod antminer_s19jpro;
 pub mod attributes;
 pub(crate) mod bitaxe;
 pub(crate) mod cpu;
