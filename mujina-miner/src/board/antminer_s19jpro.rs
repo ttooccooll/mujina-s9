@@ -25,10 +25,11 @@
 //!
 //! The four board sensors read the PCB, which runs about 17 C cooler
 //! than the chips. While the fan's `target_duty_percent` is unset, the
-//! fans run at full. Above `pcb_temperature_throttle_c` the board
-//! lowers the thread's power ceiling. At `pcb_temperature_fault_c`, or
-//! with fewer than two sensors answering, it stops the chain and runs
-//! the fans at full until a client clears the fault.
+//! fans hold the hottest sensor at `target_pcb_temperature_c`. Above
+//! `pcb_temperature_throttle_c` the board lowers the thread's power
+//! ceiling. At `pcb_temperature_fault_c`, or with fewer than two
+//! sensors answering, it stops the chain and runs the fans at full
+//! until a client clears the fault.
 
 mod linux;
 mod pic;
@@ -171,10 +172,16 @@ const PCB_THROTTLE_MIN: Temperature = Temperature::from_celsius(35.0);
 /// temperatures, so throttling can settle before a fault.
 const PCB_THROTTLE_HEADROOM_C: f32 = 3.0;
 
-/// Fan duty while no client sets one, in percent.
-///
-/// Nothing holds the board's temperature yet, so the fans run at full.
-const FAN_DEFAULT_PERCENT: u8 = 100;
+/// Default PCB temperature the fans hold.
+const FAN_TARGET: Temperature = Temperature::from_celsius(48.0);
+
+/// Range of PCB temperatures a client may ask the fans to hold.
+const FAN_TARGET_RANGE: std::ops::RangeInclusive<Temperature> =
+    Temperature::from_celsius(30.0)..=Temperature::from_celsius(50.0);
+
+/// Least margin in degrees C between the fans' target and the
+/// throttle temperature, so the fans and the throttle do not fight.
+const FAN_TARGET_HEADROOM_C: f32 = 2.0;
 
 /// Lowest fan duty while the chips are powered, in percent.
 ///
@@ -184,7 +191,8 @@ const FAN_FLOOR_PERCENT: u8 = 30;
 /// Time between monitor passes.
 ///
 /// A pass reads four sensors through the PIC, each read a write and a
-/// read with a 50 ms wait after each, so the bus is slow.
+/// read with a 50 ms wait after each, so the bus is slow. The fan loop
+/// is tuned for this interval.
 const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Power ceiling change per pass for each degree C the hottest sensor
@@ -410,7 +418,8 @@ impl<B: ByteBus + 'static> Driver for PicSwitch<B> {
 /// Systree attributes owned by an S19j Pro hashboard.
 ///
 /// Thermal limit settings omit the `target_` prefix because nothing
-/// regulates temperature toward them.
+/// regulates temperature toward them. The fans regulate toward
+/// `target_pcb_temperature`.
 struct S19jProAttributes {
     board: BoardAttributes,
 
@@ -422,6 +431,7 @@ struct S19jProAttributes {
 
     pcb_fault: Setting<Temperature>,
     pcb_throttle: Setting<Temperature>,
+    target_pcb_temperature: Setting<Temperature>,
     fan: FanAttributes,
     fault: Fault<BoardFault>,
 }
@@ -462,6 +472,11 @@ impl S19jProAttributes {
                         ),
                 ),
             ),
+            target_pcb_temperature: sys.setting_checked(
+                "target_pcb_temperature",
+                FAN_TARGET,
+                in_range(FAN_TARGET_RANGE),
+            ),
             fan: FanAttributes::attach(&sys.child("fans").child("0")),
             pcb_temperatures,
             pcb_fault,
@@ -487,6 +502,19 @@ impl S19jProAttributes {
             PCB_THROTTLE_HEADROOM_C,
         )
     }
+
+    /// Returns the PCB temperature the fans hold.
+    ///
+    /// Clamps the setting to [`FAN_TARGET_HEADROOM_C`] under the
+    /// throttle temperature in effect, so the fans cool the board
+    /// before the throttle takes power away.
+    fn fan_target_in_effect(&self) -> Temperature {
+        below(
+            self.target_pcb_temperature.get(),
+            self.throttle_in_effect(),
+            FAN_TARGET_HEADROOM_C,
+        )
+    }
 }
 
 /// Returns `setting`, or `margin_c` under `limit` where that is lower.
@@ -504,6 +532,7 @@ struct S19jProMonitor<B: ByteBus + 'static, F: FanOutputs> {
     attrs: S19jProAttributes,
     latch: FaultLatch,
     bad_passes: BadPasses,
+    fan_loop: FanLoop,
 
     /// Duty the monitor last wrote to the fans, or `None` after a
     /// failed write.
@@ -546,6 +575,7 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
             attrs,
             latch,
             bad_passes: BadPasses::default(),
+            fan_loop: FanLoop::new(),
             written: None,
             sensor_failures: [0; SENSORS.len()],
             heartbeat_failures: 0,
@@ -562,7 +592,12 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = ticker.tick() => self.pass().await,
-                _ = self.latch.cleared() => self.bad_passes.reset(),
+                _ = self.latch.cleared() => {
+                    self.bad_passes.reset();
+                    // Carry on from full speed rather than dropping
+                    // the fans at once.
+                    self.fan_loop.hold(100);
+                }
             }
         }
     }
@@ -591,7 +626,7 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
         };
         let hottest = hottest(&readings).map(|(_, t)| t);
 
-        let duty = self.drive_fans(powered);
+        let duty = self.drive_fans(hottest, powered);
         self.publish(&readings, input_voltage, duty);
         self.cap_power(hottest);
 
@@ -712,18 +747,20 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
     ///
     /// A client's duty stands, but never below [`FAN_FLOOR_PERCENT`]
     /// while the chips are powered.
-    fn drive_fans(&mut self, powered: bool) -> Option<u8> {
+    fn drive_fans(&mut self, hottest: Option<Temperature>, powered: bool) -> Option<u8> {
         let want = if self.latch.is_faulted() {
+            self.fan_loop.hold(100);
             100
         } else if let Some(asked) = self.attrs.fan.target_duty.get() {
-            let percent = asked.percent().round().clamp(0.0, 100.0) as u8;
+            let mut percent = asked.percent().round().clamp(0.0, 100.0) as u8;
             if powered {
-                percent.max(FAN_FLOOR_PERCENT)
-            } else {
-                percent
+                percent = percent.max(FAN_FLOOR_PERCENT);
             }
+            self.fan_loop.hold(percent);
+            percent
         } else {
-            FAN_DEFAULT_PERCENT
+            self.fan_loop
+                .update(hottest, self.attrs.fan_target_in_effect())
         };
 
         if self.written != Some(want) {
@@ -840,6 +877,83 @@ fn judge_pass(
 fn next_ceiling(current: f32, hottest: Temperature, throttle: Temperature) -> f32 {
     let over = hottest.as_degrees_c() - throttle.as_degrees_c();
     (current - CEILING_GAIN_PER_C * over).clamp(0.0, 1.0)
+}
+
+/// Fan duty that holds the hottest board sensor at a target.
+///
+/// A PI loop with a rate limit. The board sensors answer the fans with
+/// a lag, and a loop that jumps on every overshoot makes the fans hunt
+/// up and down. This one moves at most [`Self::MAX_STEP`] per pass and
+/// only jumps when the board is well over target.
+#[derive(Debug)]
+struct FanLoop {
+    /// Duty in percent, kept fractional between passes.
+    duty: f32,
+    /// Integral term, in percent.
+    integral: f32,
+}
+
+impl FanLoop {
+    /// Duty before the first reading.
+    const START_PERCENT: u8 = 60;
+    /// Proportional gain, percent per degree over target.
+    const KP: f32 = 2.0;
+    /// Integral gain, percent per degree over target per pass.
+    const KI: f32 = 0.1;
+    /// Largest change per pass in normal operation, in percent.
+    const MAX_STEP: f32 = 2.0;
+    /// Degrees over target at which the fans speed up quickly.
+    const HOT_C: f32 = 6.0;
+    /// Increase per pass when that hot, in percent.
+    const HOT_STEP: f32 = 10.0;
+
+    fn new() -> Self {
+        let start = f32::from(Self::START_PERCENT);
+        Self {
+            duty: start,
+            integral: start,
+        }
+    }
+
+    /// Returns the duty for the next pass, given the hottest reading
+    /// and the temperature to hold. No reading means full speed.
+    fn update(&mut self, hottest: Option<Temperature>, target: Temperature) -> u8 {
+        let min = f32::from(FAN_FLOOR_PERCENT);
+        let next = match hottest {
+            None => 100.0,
+            Some(t) => {
+                let err = t.as_degrees_c() - target.as_degrees_c();
+                if err > Self::HOT_C {
+                    self.duty + Self::HOT_STEP
+                } else {
+                    self.integral = (self.integral + Self::KI * err).clamp(min, 100.0);
+                    let want = (self.integral + Self::KP * err).clamp(min, 100.0);
+                    want.clamp(self.duty - Self::MAX_STEP, self.duty + Self::MAX_STEP)
+                }
+            }
+        };
+        self.duty = next.clamp(min, 100.0);
+        // After a jump, carry on from the new duty rather than winding
+        // back.
+        if self.duty > self.integral + Self::KP * Self::HOT_C {
+            self.integral = self.duty;
+        }
+        self.percent()
+    }
+
+    /// Carries on from `percent`, a duty the loop did not choose.
+    ///
+    /// Taking over from a client's duty or a thermal stop then starts
+    /// where the fans are rather than where the loop last was.
+    fn hold(&mut self, percent: u8) {
+        let percent = f32::from(percent);
+        self.duty = percent;
+        self.integral = percent;
+    }
+
+    fn percent(&self) -> u8 {
+        self.duty.round() as u8
+    }
 }
 
 /// Hardware handles and tasks owned by an S19j Pro board.

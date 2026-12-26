@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::pic::{Pic, tests::SimPic};
 use super::{
-    FanOutputs, MODEL, PCB_FAULT, PCB_THROTTLE, PCB_THROTTLE_MIN, S19jProAttributes,
-    S19jProMonitor, SENSORS, Sensor, Throttle, below, fixed_rail, judge_pass, next_ceiling,
+    FAN_TARGET, FAN_TARGET_RANGE, FanLoop, FanOutputs, MODEL, PCB_FAULT, PCB_THROTTLE,
+    PCB_THROTTLE_MIN, S19jProAttributes, S19jProMonitor, SENSORS, Sensor, Throttle, below,
+    fixed_rail, judge_pass, next_ceiling,
 };
 use crate::asic::bm13xx::{chip_config, peripherals::RunSignal};
 use crate::asic::hash_thread::ThreadAttributes;
@@ -137,9 +138,103 @@ impl Monitored {
     }
 }
 
+#[test]
+fn fans_start_at_sixty_and_slow_down_gently() {
+    let mut f = FanLoop::new();
+    assert_eq!(f.percent(), 60);
+    let first = f.update(Some(celsius(41.0)), FAN_TARGET);
+    assert_eq!(first, 58, "at most 2% a pass");
+    let mut last = first;
+    for _ in 0..200 {
+        let p = f.update(Some(celsius(41.0)), FAN_TARGET);
+        assert!(p <= last && last - p <= 2);
+        last = p;
+    }
+    assert_eq!(last, 30);
+}
+
+#[test]
+fn fans_hold_at_target() {
+    let mut f = FanLoop::new();
+    for _ in 0..50 {
+        assert_eq!(f.update(Some(FAN_TARGET), FAN_TARGET), 60);
+    }
+}
+
+#[test]
+fn fans_rise_gently_when_a_little_warm() {
+    let mut f = FanLoop::new();
+    assert_eq!(f.update(Some(celsius(50.0)), FAN_TARGET), 62);
+    assert_eq!(f.update(Some(celsius(50.0)), FAN_TARGET), 64);
+}
+
+#[test]
+fn fans_jump_when_well_over_target() {
+    let mut f = FanLoop::new();
+    assert_eq!(f.update(Some(celsius(55.0)), FAN_TARGET), 70);
+    assert_eq!(f.update(Some(celsius(55.0)), FAN_TARGET), 80);
+}
+
+#[test]
+fn fans_stay_within_limits() {
+    let mut f = FanLoop::new();
+    for _ in 0..500 {
+        f.update(Some(celsius(20.0)), FAN_TARGET);
+    }
+    assert_eq!(f.percent(), 30);
+    for _ in 0..50 {
+        f.update(Some(celsius(80.0)), FAN_TARGET);
+    }
+    assert_eq!(f.percent(), 100);
+}
+
+#[test]
+fn fans_go_full_speed_without_readings() {
+    let mut f = FanLoop::new();
+    assert_eq!(f.update(None, FAN_TARGET), 100);
+}
+
+#[test]
+fn fans_carry_on_from_a_duty_the_loop_did_not_choose() {
+    let mut f = FanLoop::new();
+    f.hold(100);
+    // Cool board: the loop winds down from 100, not from 60.
+    assert_eq!(f.update(Some(celsius(40.0)), FAN_TARGET), 98);
+}
+
 /// Board model: the sensors lag the heat by two stages and the
 /// reading arrives late, which made an earlier loop hunt between
 /// about 30% and 100%. Checks the duty settles instead of swinging.
+#[test]
+fn fans_settle_on_a_lagging_board() {
+    let target = 42.0f32;
+    for (delay, k) in [(2usize, 900.0f32), (4, 1100.0), (8, 1300.0), (12, 1000.0)] {
+        let mut f = FanLoop::new();
+        let (mut t1, mut t2) = (44.0f32, 44.0f32);
+        let mut seen = std::collections::VecDeque::from(vec![44.0f32; delay + 1]);
+        let mut late = Vec::new();
+        for pass in 0..720 {
+            let reading = seen.pop_front().unwrap();
+            let duty = f32::from(f.update(Some(celsius(reading)), celsius(target)));
+            let equilibrium = 22.0 + k / duty;
+            t1 += (equilibrium - t1) * (1.0 - (-5.0f32 / 40.0).exp());
+            t2 += (t1 - t2) * (1.0 - (-5.0f32 / 20.0).exp());
+            seen.push_back(t2);
+            if pass >= 360 {
+                late.push((duty, t2));
+            }
+        }
+        let dmin = late.iter().map(|x| x.0).fold(f32::MAX, f32::min);
+        let dmax = late.iter().map(|x| x.0).fold(f32::MIN, f32::max);
+        let tmax = late.iter().map(|x| x.1).fold(f32::MIN, f32::max);
+        assert!(
+            dmax - dmin <= 5.0,
+            "delay {delay}: duty swings {dmin}-{dmax}"
+        );
+        assert!(tmax < target + 2.0, "delay {delay}: board reaches {tmax}");
+    }
+}
+
 #[test]
 fn a_hot_board_stops_after_three_passes_in_a_row() {
     let mut bad = BadPasses::default();
@@ -262,6 +357,16 @@ fn the_throttle_stays_under_the_fault_temperature() {
     assert!(!takes(&tree, setting, PCB_FAULT.as_degrees_c()));
 }
 
+#[test]
+fn the_fan_target_stays_in_its_range() {
+    let (tree, _attrs) = settings();
+    let setting = "target_pcb_temperature_c";
+    let (lowest, highest) = (FAN_TARGET_RANGE.start(), FAN_TARGET_RANGE.end());
+    assert!(takes(&tree, setting, lowest.as_degrees_c()));
+    assert!(takes(&tree, setting, highest.as_degrees_c()));
+    assert!(!takes(&tree, setting, highest.as_degrees_c() + 1.0));
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_rail_gives_the_supply_voltage_and_refuses_more() {
     let sim = SimPic::default();
@@ -339,7 +444,8 @@ async fn the_monitor_publishes_its_readings() {
     let volts = m.tree.read("input_voltage_v").as_f64().unwrap();
     assert!((volts - 12.06).abs() < 0.01, "{volts}");
     assert_eq!(m.tree.read("pic_firmware"), json!("0x89"));
-    assert_eq!(m.tree.read("fans/0/duty_percent"), json!(100.0));
+    // The hottest sensor, at 47.5 C, sits just under the 48 C target.
+    assert_eq!(m.tree.read("fans/0/duty_percent"), json!(59.0));
 }
 
 #[tokio::test(start_paused = true)]
@@ -426,7 +532,20 @@ async fn a_client_duty_drives_the_fans_and_null_hands_them_back() {
         .store(&[("fans/0/target_duty_percent", json!(null))])
         .unwrap();
     m.passes(1).await;
-    assert_eq!(m.fans.last_write(), Some(100));
+    // The loop carries on from 45% and the board is cool, so it slows.
+    assert_eq!(m.fans.last_write(), Some(43));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fans_hold_the_target_they_are_given() {
+    let mut m = Monitored::new();
+    m.tree
+        .store(&[("target_pcb_temperature_c", json!(40))])
+        .unwrap();
+    m.sim.set_all_sensors(Some(41.0));
+    m.passes(1).await;
+    // One degree over the new target: the fans speed up.
+    assert_eq!(m.fans.last_write(), Some(62));
 }
 
 #[tokio::test(start_paused = true)]
@@ -514,8 +633,9 @@ async fn a_cleared_fault_lets_the_chain_run_again() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(*run_signal.borrow(), RunSignal::Run);
 
+    // The fans wind down from full rather than dropping at once.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!(fans.last_write(), Some(100));
+    assert_eq!(fans.last_write(), Some(98));
 
     cancel.cancel();
     task.await.unwrap();
