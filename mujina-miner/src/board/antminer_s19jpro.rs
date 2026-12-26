@@ -538,6 +538,10 @@ struct S19jProMonitor<B: ByteBus + 'static, F: FanOutputs> {
     /// failed write.
     written: Option<u8>,
 
+    /// Passes on which something other than the monitor had changed
+    /// the fans.
+    overrides: u32,
+
     /// Consecutive failed reads of each entry of [`SENSORS`].
     sensor_failures: [u32; SENSORS.len()],
 
@@ -577,6 +581,7 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
             bad_passes: BadPasses::default(),
             fan_loop: FanLoop::new(),
             written: None,
+            overrides: 0,
             sensor_failures: [0; SENSORS.len()],
             heartbeat_failures: 0,
             ceiling: 1.0,
@@ -763,7 +768,23 @@ impl<B: ByteBus + 'static, F: FanOutputs> S19jProMonitor<B, F> {
                 .update(hottest, self.attrs.fan_target_in_effect())
         };
 
-        if self.written != Some(want) {
+        // Check the outputs on every pass, not only when the duty
+        // changes: another program (the stock miner on its way out,
+        // for one) can set them after the monitor has settled.
+        let outputs = self.fans.output_percents();
+        let check = check_fans(want, self.written, &outputs);
+        if check.overridden {
+            self.overrides += 1;
+            if (self.overrides - 1).is_multiple_of(REPEAT_WARNING) {
+                warn!(
+                    wanted = ?self.written,
+                    found = ?outputs,
+                    times = self.overrides,
+                    "Fan duty was changed outside Mujina; setting it back"
+                );
+            }
+        }
+        if check.write {
             self.write_fans(want);
         }
         self.fans.output_percents().into_iter().flatten().max()
@@ -953,6 +974,36 @@ impl FanLoop {
 
     fn percent(&self) -> u8 {
         self.duty.round() as u8
+    }
+}
+
+/// What the monitor should do about the fan outputs this pass.
+#[derive(Debug, PartialEq)]
+struct FanCheck {
+    /// Write the wanted duty to the fans.
+    write: bool,
+
+    /// The outputs no longer match what the monitor last wrote, so
+    /// something else changed them.
+    overridden: bool,
+}
+
+/// Compares the fan outputs read back from the hardware (`outputs`,
+/// one per channel) with what the monitor last wrote and with what it
+/// wants now.
+///
+/// Within 1% counts as a match, since the duty is rounded when read
+/// back.
+fn check_fans(want: u8, written: Option<u8>, outputs: &[Option<u8>]) -> FanCheck {
+    let all_at = |p: u8| {
+        !outputs.is_empty()
+            && outputs
+                .iter()
+                .all(|o| o.is_some_and(|a| a.abs_diff(p) <= 1))
+    };
+    FanCheck {
+        write: written != Some(want) || !all_at(want),
+        overridden: written.is_some_and(|w| !all_at(w)),
     }
 }
 

@@ -8,9 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::pic::{Pic, tests::SimPic};
 use super::{
-    FAN_TARGET, FAN_TARGET_RANGE, FanLoop, FanOutputs, MODEL, PCB_FAULT, PCB_THROTTLE,
+    FAN_TARGET, FAN_TARGET_RANGE, FanCheck, FanLoop, FanOutputs, MODEL, PCB_FAULT, PCB_THROTTLE,
     PCB_THROTTLE_MIN, S19jProAttributes, S19jProMonitor, SENSORS, Sensor, Throttle, below,
-    fixed_rail, judge_pass, next_ceiling,
+    check_fans, fixed_rail, judge_pass, next_ceiling,
 };
 use crate::asic::bm13xx::{chip_config, peripherals::RunSignal};
 use crate::asic::hash_thread::ThreadAttributes;
@@ -45,8 +45,17 @@ impl FakeFans {
         fans
     }
 
+    /// Sets both outputs as another program would.
+    fn set_behind_our_back(&self, percent: u8) {
+        *self.outputs.lock().unwrap() = vec![Some(percent); 2];
+    }
+
     fn last_write(&self) -> Option<u8> {
         self.writes.lock().unwrap().last().copied()
+    }
+
+    fn write_count(&self) -> usize {
+        self.writes.lock().unwrap().len()
     }
 }
 
@@ -233,6 +242,67 @@ fn fans_settle_on_a_lagging_board() {
         );
         assert!(tmax < target + 2.0, "delay {delay}: board reaches {tmax}");
     }
+}
+
+#[test]
+fn fans_put_back_after_something_else_sets_them_to_100() {
+    // Settled at 30%, outputs agree: nothing to do.
+    assert_eq!(
+        check_fans(30, Some(30), &[Some(30), Some(30)]),
+        FanCheck {
+            write: false,
+            overridden: false
+        }
+    );
+    // The monitor still wants 30%, but the outputs were set to 100%
+    // behind its back.
+    assert_eq!(
+        check_fans(30, Some(30), &[Some(100), Some(100)]),
+        FanCheck {
+            write: true,
+            overridden: true
+        }
+    );
+    // One channel changed, or disabled, counts too.
+    assert_eq!(
+        check_fans(30, Some(30), &[Some(30), None]),
+        FanCheck {
+            write: true,
+            overridden: true
+        }
+    );
+    // The monitor's own change of duty is not an override.
+    assert_eq!(
+        check_fans(29, Some(30), &[Some(30), Some(30)]),
+        FanCheck {
+            write: true,
+            overridden: false
+        }
+    );
+    // Rounding on read-back is tolerated.
+    assert_eq!(
+        check_fans(57, Some(57), &[Some(56), Some(58)]),
+        FanCheck {
+            write: false,
+            overridden: false
+        }
+    );
+    // After a failed write, keep trying without calling it an override.
+    assert_eq!(
+        check_fans(30, None, &[Some(100), Some(100)]),
+        FanCheck {
+            write: true,
+            overridden: false
+        }
+    );
+    // Outputs unreadable: write, so the fans are at least asked.
+    assert_eq!(
+        check_fans(30, Some(30), &[]),
+        FanCheck {
+            write: true,
+            overridden: true
+        }
+    );
 }
 
 #[test]
@@ -534,6 +604,21 @@ async fn a_client_duty_drives_the_fans_and_null_hands_them_back() {
     m.passes(1).await;
     // The loop carries on from 45% and the board is cool, so it slows.
     assert_eq!(m.fans.last_write(), Some(43));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fans_go_back_after_another_program_changes_them() {
+    let mut m = Monitored::new();
+    m.tree
+        .store(&[("fans/0/target_duty_percent", json!(35))])
+        .unwrap();
+    m.passes(2).await;
+    let writes = m.fans.write_count();
+
+    m.fans.set_behind_our_back(100);
+    m.passes(1).await;
+    assert_eq!(m.fans.write_count(), writes + 1);
+    assert_eq!(m.fans.output_percents(), vec![Some(35), Some(35)]);
 }
 
 #[tokio::test(start_paused = true)]
