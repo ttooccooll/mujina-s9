@@ -781,3 +781,38 @@ async fn regulator_sync_while_running_restarts_the_chain_from_reset() {
     assert!(!flags.reset_asserted.load(Ordering::SeqCst));
     assert_eq!(last_clock(&did), target);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_chain_on_a_fixed_rail_climbs_to_where_its_curve_meets_the_rail() {
+    // A board that only switches its supply on and off, as an S19j
+    // Pro's power controller does, has one voltage to give. This one
+    // gives a little more than the chain needs part way up the ramp.
+    let top = part_way();
+    let fixed = Voltage::from_uv(rail_need(top).uv() + 1_000);
+    let flags = PeripheralFlags::with_limits(fixed..=fixed);
+    let (mut thread, _shutdown_tx) = spawn_thread_on_mock_chain_with(&flags, &thread_cursor());
+
+    // The reset clock needs less than the rail, so bring-up gets it,
+    // and full power climbs until the next step would need more
+    thread.configure().await.unwrap();
+    thread.set_power_fraction(1.0).await.unwrap();
+    thread.update_task(test_task()).await.unwrap();
+    wait_active(&thread).await;
+    flags.log.at(SETTLED_MS).await;
+
+    let did = flags.log.take();
+    let last_clock = did.iter().rev().find_map(|did| match did {
+        Did::Clock(_, pll) => Some(*pll),
+        _ => None,
+    });
+    let Did::Clock(_, at_top) = clock(0, top) else {
+        unreachable!("clock() builds a clock write");
+    };
+    assert_eq!(last_clock, Some(at_top));
+    assert!(clock_at(1.0) > top, "full power wants more than the rail");
+    for did in &did {
+        if let Did::Rail(_, volts) = did {
+            assert_eq!(*volts, fixed, "the rail only ever has its one voltage");
+        }
+    }
+}
