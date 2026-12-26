@@ -408,6 +408,31 @@ impl Backplane {
 
                 self.start_board(key, conn).await;
             }
+            Device::Platform(device_info) => {
+                let Some(descriptor) = self.virtual_registry.find(&device_info.board) else {
+                    error!(
+                        board = %device_info.board,
+                        "No board type of this name to declare on this host"
+                    );
+                    return;
+                };
+
+                info!(board = descriptor.name, "Platform board declared.");
+
+                let conn = match (descriptor.create_fn)(self.sys_boards.clone()).await {
+                    Ok(conn) => conn,
+                    Err(e) => {
+                        error!(
+                            board = descriptor.name,
+                            error = %e,
+                            "Failed to create platform board"
+                        );
+                        return;
+                    }
+                };
+
+                self.start_board(key, conn).await;
+            }
         }
     }
 
@@ -457,7 +482,7 @@ mod tests {
     use super::*;
     use crate::board::{BoardAttributes, BoardModel};
     use crate::systree::{Tree, Unconfigured};
-    use crate::transport::{cpu, usb::DevicePath};
+    use crate::transport::{PlatformDeviceInfo, cpu, platform, usb::DevicePath};
 
     /// Returns a cursor on the boards collection of a fresh tree.
     fn test_boards() -> Cursor {
@@ -602,6 +627,20 @@ mod tests {
             stopped.load(Ordering::SeqCst),
             "board not stopped on shutdown"
         );
+    }
+
+    #[tokio::test]
+    async fn a_platform_board_of_no_known_type_starts_nothing() {
+        let (scheduler_tx, _scheduler_rx) = mpsc::channel(10);
+        let mut backplane = Backplane::new(Vec::new(), scheduler_tx, test_boards());
+
+        let device = PlatformDeviceInfo {
+            device_id: platform::DeviceId::new("platform-no-such-board"),
+            board: "no-such-board".to_string(),
+        };
+        backplane.handle_connected(Device::Platform(device)).await;
+
+        assert!(backplane.boards.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

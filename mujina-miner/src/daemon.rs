@@ -26,7 +26,10 @@ use crate::{
     scheduler::{self, SourceRegistration, ThreadRegistration},
     stratum_v1::{PoolConfig as StratumPoolConfig, TcpConnector},
     systree::Tree,
-    transport::{CpuDeviceInfo, Device, TransportEvent, UsbTransport, cpu as cpu_transport},
+    transport::{
+        CpuDeviceInfo, Device, PlatformDeviceInfo, TransportEvent, UsbTransport,
+        cpu as cpu_transport,
+    },
 };
 
 /// The main daemon.
@@ -88,6 +91,25 @@ impl Daemon {
                 .send(TransportEvent::InitialEnumerationComplete)
                 .await;
             transport_rxs.push(cpu_rx);
+        }
+
+        // Inject a board wired to this host's own peripherals if one is
+        // declared
+        if let Some(device) = PlatformDeviceInfo::from_env() {
+            info!(board = %device.board, "Platform board declared");
+            let (platform_tx, platform_rx) = mpsc::channel::<TransportEvent>(2);
+            // As with the CPU miner, the transport has no further
+            // events once the board and its enumeration are sent.
+            if let Err(e) = platform_tx
+                .send(TransportEvent::Connected(Device::Platform(device)))
+                .await
+            {
+                error!("Failed to send platform board event: {}", e);
+            }
+            let _ = platform_tx
+                .send(TransportEvent::InitialEnumerationComplete)
+                .await;
+            transport_rxs.push(platform_rx);
         }
 
         self.tracker

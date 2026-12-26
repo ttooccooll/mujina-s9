@@ -156,13 +156,24 @@ const GROUPS: &[EnvGroup] = &[
     },
     EnvGroup {
         title: "Hardware",
-        vars: &[EnvVar {
-            name: "MUJINA_USB_DISABLE",
-            summary: "Set to any value to skip USB board discovery, useful for \
-                      CPU-only runs.",
-            default: Some("unset enables USB discovery"),
-            example: None,
-        }],
+        vars: &[
+            EnvVar {
+                name: "MUJINA_USB_DISABLE",
+                summary: "Set to any value to skip USB board discovery, useful for \
+                          CPU-only runs.",
+                default: Some("unset enables USB discovery"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_PLATFORM_BOARD",
+                summary: "Board type wired to this host's own serial ports, \
+                          GPIOs, and I2C buses, as on a miner's control board. \
+                          Nothing on those buses announces itself, so this \
+                          declares the board.",
+                default: Some("unset declares no board"),
+                example: None,
+            },
+        ],
     },
     EnvGroup {
         title: "Logging",

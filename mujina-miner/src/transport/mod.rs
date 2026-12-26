@@ -8,11 +8,13 @@
 use anyhow::Result;
 
 pub mod cpu;
+pub mod platform;
 pub mod serial;
 pub mod usb;
 
 // Re-export transport implementations
 pub use cpu::CpuDeviceInfo;
+pub use platform::PlatformDeviceInfo;
 pub use serial::{
     Parity, SerialConfig, SerialControl, SerialError, SerialReader, SerialStats, SerialStream,
     SerialWriter, TracingReader,
@@ -27,6 +29,10 @@ pub enum Device {
 
     /// A CPU miner virtual device.
     Cpu(CpuDeviceInfo),
+
+    /// A board wired to the host's own peripherals, declared by
+    /// configuration.
+    Platform(PlatformDeviceInfo),
 }
 
 impl Device {
@@ -35,6 +41,7 @@ impl Device {
         match self {
             Self::Usb(device) => DeviceKey::Usb(device.device_path.clone()),
             Self::Cpu(device) => DeviceKey::Cpu(device.device_id.clone()),
+            Self::Platform(device) => DeviceKey::Platform(device.device_id.clone()),
         }
     }
 }
@@ -50,6 +57,9 @@ pub enum DeviceKey {
 
     /// A CPU miner virtual device.
     Cpu(cpu::DeviceId),
+
+    /// A platform board.
+    Platform(platform::DeviceId),
 }
 
 /// An event from a transport.
