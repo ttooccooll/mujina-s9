@@ -1,3 +1,15 @@
 /target/
 /.cache/
 __pycache__/
+
+# Files an S9 trial run leaves in the current directory, and logs copied
+# from the miner. They can hold a pool login or network addresses.
+check-*.txt
+trial-*.txt
+run-*.out
+run-*.err
+sample*.out
+samples-*.jsonl
+tune-*.jsonl
+mujina*.log
+mujina-trial.out
