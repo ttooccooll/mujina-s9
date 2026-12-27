@@ -12,10 +12,11 @@ in place of the stock miner. It talks to the hardware directly:
 
 - The FPGA half of the Zynq moves work to the chains and nonces back.
   Each chain has four register blocks exposed through Linux UIO:
-  `chainN-common`, `chainN-cmd-rx`, `chainN-work-tx` and `chainN-work-rx`.
-- A PIC microcontroller on each hashboard sets the chain voltage. It sits
-  on `/dev/i2c-0` at address `0x50 + N - 1` and cuts power to its board
-  if it hears no heartbeat for about ten seconds.
+  `chainN-common`, `chainN-cmd-rx`, `chainN-work-tx` and
+  `chainN-work-rx`.
+- A PIC microcontroller on each hashboard sets the chain voltage. It
+  sits on `/dev/i2c-0` at address `0x50 + N - 1` and cuts power to its
+  board if it hears no heartbeat for about ten seconds.
 - GPIO lines report which connectors have a board (`897 + N - 1`) and
   hold each chain in reset (`888 + N - 1`, low is reset).
 - The fans are a fifth UIO block, `fan-control`: four tachometers and
@@ -23,12 +24,11 @@ in place of the stock miner. It talks to the hardware directly:
 - The chip temperature comes from a TMP451 (or compatible) sensor that
   hangs off chip 61's I2C pins and is read through that chip. Boards
   with an NCT218 report only the board temperature, so, as Braiins OS
-  does, the chips are taken to be 15 °C hotter; a TMP451 on the same
-  S9i measured 15 °C at 650 MHz and 8.8 V but 11 °C at 483 MHz and
-  8.5 V. A sensor
-  that does not answer at first is probed again, three times 5 s apart
-  and then every 30 s: on a live S9i one board's sensor chip missed the
-  first probes while the other chains were still coming up.
+  does, the chips are taken to be 15 °C hotter; a TMP451 on the same S9i
+  measured 15 °C at 650 MHz and 8.8 V but 11 °C at 483 MHz and 8.5 V. A
+  sensor that does not answer at first is probed again, three times 5 s
+  apart and then every 30 s: on a live S9i one board's sensor chip
+  missed the first probes while the other chains were still coming up.
 
 `N` is the connector number printed on the control board, 6, 7 and 8 on
 a stock S9.
@@ -58,27 +58,31 @@ just build-s9
 ```
 
 The result is a static binary,
-`target/armv7-unknown-linux-musleabihf/release/mujina-minerd`, about
-11 MB. The S9 build leaves out the default `udev` and `tls` features: the
-S9 has no USB hashboards, and the API client only talks plain HTTP to the
-local daemon, so the binary needs no system libraries at all.
+`target/armv7-unknown-linux-musleabihf/release/mujina-minerd`, about 11
+MB. The S9 build leaves out the default `udev` and `tls` features: the
+S9 has no USB hashboards, and the API client only talks plain HTTP to
+the local daemon, so the binary needs no system libraries at all.
 
 ## Trying It
 
 The scripts in `scripts/s9` run a trial without changing anything that
-survives a reboot. From a computer on the same network as the miner:
+survives a reboot. Without the clock and voltage set below, Mujina runs
+at 650 MHz and 8.8 V; read the caution in [Settings](#settings) first.
+From a computer on the same network as the miner:
 
 ```bash
 export MUJINA_POOL_URL=stratum+tcp://pool.example.com:3333
 export MUJINA_POOL_USER=you.s9
+export MUJINA_S9_FREQ_MHZ=550
+export MUJINA_S9_VOLTAGE=8.4
 scripts/s9/run-from-host.sh 192.168.1.50 10
 ```
 
 This does three things over SSH:
 
 1. `check.sh` reads what the daemon needs (FPGA blocks, I2C bus, GPIO
-   lines, room in `/tmp`) and what the stock miner reports, so there is a
-   baseline. It only reads.
+   lines, room in `/tmp`) and what the stock miner reports, so there is
+   a baseline. It only reads.
 2. The binary is copied to `/tmp`, which the trial checks is RAM.
 3. `trial.sh` stops the stock miner with its own init script, runs
    mujina-minerd for the given number of minutes and starts the stock
@@ -87,24 +91,31 @@ This does three things over SSH:
 
 Every `MUJINA_*` variable set on the host is passed to the trial. With
 no `MUJINA_POOL_URL`, the trial mines to the first pool in the miner's
-own `/etc/bosminer.toml` when that is a Stratum V1 pool, so the stock run
-and the trial are compared on the same pool.
+own `/etc/bosminer.toml` when that is a Stratum V1 pool, so the stock
+run and the trial are compared on the same pool.
 
 For a soak test of hours or days, `DETACH=1` starts the trial on the
-miner under `nohup`, so it keeps going after SSH disconnects; the stock
-miner still comes back when it ends.
+miner in the background, so it keeps going after SSH disconnects; the
+stock miner still comes back when it ends. To end it early:
+
+```bash
+ssh root@MINER 'kill $(cat /tmp/mujina-trial.pid)'
+```
 
 `sample.py` records the miner's hashrate, temperatures and fans once a
 minute, from mujina's API (with `MUJINA_API_LISTEN=0.0.0.0`) or, when
 that is not running, from the stock miner's API, so a stock baseline
 and a trial are measured the same way. `chart.py` draws one or more of
-those files side by side:
+those files side by side. The caution in [Settings](#settings) applies
+to a soak test too, so this example sets 550 MHz and 8.4 V:
 
 ```bash
-scripts/s9/sample.py 192.168.1.50 --hours 72 --out stock.jsonl
+export MUJINA_S9_FREQ_MHZ=550
+export MUJINA_S9_VOLTAGE=8.4
+scripts/s9/sample.py 192.168.1.50 --hours 72 --out samples-stock.jsonl
 MUJINA_API_LISTEN=0.0.0.0 DETACH=1 scripts/s9/run-from-host.sh 192.168.1.50 4320
-scripts/s9/sample.py 192.168.1.50 --hours 72 --out mujina.jsonl
-scripts/s9/chart.py stock.jsonl mujina.jsonl -o s9.svg
+scripts/s9/sample.py 192.168.1.50 --hours 72 --out samples-mujina.jsonl
+scripts/s9/chart.py samples-stock.jsonl samples-mujina.jsonl -o s9.svg
 ```
 
 Both scripts use only the Python standard library.
@@ -113,7 +124,8 @@ To run it by hand on the miner instead:
 
 ```bash
 /etc/init.d/bosminer stop
-MUJINA_S9=1 MUJINA_USB_DISABLE=1 MUJINA_POOL_URL=... /tmp/mujina-minerd
+MUJINA_S9=1 MUJINA_USB_DISABLE=1 MUJINA_POOL_URL=... \
+    MUJINA_S9_FREQ_MHZ=550 MUJINA_S9_VOLTAGE=8.4 /tmp/mujina-minerd
 ```
 
 The daemon finds the S9 by its `fan-control` UIO block, so `MUJINA_S9=1`
@@ -122,8 +134,15 @@ only forces it. `MUJINA_S9=0` turns the S9 board off.
 ## Settings
 
 All settings are environment variables; `mujina-minerd --help` lists
-them with their defaults. The defaults are the stock S9's as Braiins OS
-runs it.
+them with their defaults. The default clock and voltage, 650 MHz and
+8.8 V, are the S9's factory setting. Braiins OS's autotuner usually runs
+lower: about 594 MHz and 8.1 V on the plain S9 measured here.
+
+Check the supply before running the default 650 MHz and 8.8 V on 110 to
+120 V mains. One S9 drew about 1300 W at the wall at that setting,
+at or near the limit of the standard supply, which is rated 1200 W on
+such mains. `MUJINA_S9_FREQ_MHZ=550` with `MUJINA_S9_VOLTAGE=8.4` drew
+about 1015 W on the same machine.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -154,10 +173,10 @@ runs it.
 
 The code is in three places:
 
-- `asic/bm1387`: the chip protocol, the job builder, the FPGA driver, the
-  temperature sensor and the hash thread that runs one chain. A software
-  model of a BM1387 chain (`sim.rs`) and of the FPGA (`fpga::fake`) let
-  the tests run the whole path without hardware.
+- `asic/bm1387`: the chip protocol, the job builder, the FPGA driver,
+  the temperature sensor and the hash thread that runs one chain. A
+  software model of a BM1387 chain (`sim.rs`) and of the FPGA
+  (`fpga::fake`) let the tests run the whole path without hardware.
 - `peripheral/s9_pic.rs`: the hashboard voltage controller, plus a fake
   that behaves like the real firmware, quirks included.
 - `board/antminer_s9`: finds the boards, builds a hash thread per chain
@@ -225,8 +244,8 @@ Once a second the monitor:
   as a failure;
 - decides on the fans: shutdown if a chip is at the dangerous mark, the
   fans stopped or a sensor failed; full speed if a chip is hot or the
-  temperature is not known yet, including while any board long enough
-  to carry a sensor has no reading; otherwise a PID loop toward the target,
+  temperature is not known yet, including while any board long enough to
+  carry a sensor has no reading; otherwise a PID loop toward the target,
   with the same gains Braiins OS uses and a 60 % floor for the first two
   minutes so a cold start does not overshoot;
 - lets the tuner judge the chips, if tuning is on;
@@ -239,18 +258,18 @@ the power on their own within about ten seconds.
 
 ### Tuning
 
-No two BM1387 chips are the same. One clock for a whole board has to suit
-its weakest chip, which leaves most of the others below what they can
-do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
+No two BM1387 chips are the same. One clock for a whole board has to
+suit its weakest chip, which leaves most of the others below what they
+can do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
 
-- Tuning starts from each chip's own factory clock. Bitmain's factory
-  test stores a clock for every chip, and its count of bad cores, in the
-  hashboard's PIC; Bitmain's own firmware runs each chip at that clock. Mujina reads both (reading only) and
-  starts each chip there, within the tuning limits, instead of starting
-  them all at 650 MHz.
+- Tuning starts from each chip's own factory clock when the hashboard's
+  PIC holds one. Bitmain's factory test can store a clock for every chip
+  there, next to its count of bad cores. Mujina reads both (reading
+  only) and starts each chip at its factory clock, within the tuning
+  limits, instead of starting them all at the configured clock.
 - A chip returns good nonces at a rate set by its clock, the ticket
-  difficulty and how many of its cores work: about a quarter of a nonce a
-  second at 650 MHz and difficulty 64 with all 114 cores. A chip the
+  difficulty and how many of its cores work: about a quarter of a nonce
+  a second at 650 MHz and difficulty 64 with all 114 cores. A chip the
   factory found with dead cores is expected to return that much less, so
   it is not stepped down for them.
 - Fewer than 85 % of the expected rate, or more than 2 % of its nonces
@@ -279,6 +298,36 @@ Each step is written only to the chips whose clock changes, and a clock
 shared by every chip goes out as one broadcast. Tuned clocks can be kept
 in `MUJINA_S9_TUNE_FILE` so a restart does not start over.
 
+At low voltage the tuner can step past the board's best point and not
+recover: in a 14 h run at 8.3 V, with one chain hot throughout, the
+hourly mean fell from about 10.7 to 9.4 TH/s.
+
+## Known issues and limits
+
+The [results
+page](../../../docs/antminer-s9-results.md#known-issues-and-limits) has
+the full list with the measurements behind it. The main ones:
+
+- On one S9, 20 of 69 bring-ups with the chips at 550 MHz left a chain
+  running hot, with 5.5 % less hashrate from that chain, until it was
+  powered off and brought up again. On that machine the evidence points
+  to one weak chip run above its stock clock, as the [hot-chain
+  document](../../../docs/s9-evidence/hot-chain6-bringup.md) describes.
+  Mujina does not detect this.
+- The default 650 MHz and 8.8 V is hard on the supply on 110 to 120 V
+  mains, and took an S9i to an estimated 97 °C with its fans at full
+  speed.
+- On the one machine with a power meter, Mujina's best settings used
+  8 to 12 % more energy per terahash than Braiins OS (87 to 89 J/TH
+  against 80).
+- The tuner has no voltage control and does not watch the board's total
+  hashrate, so it can lower it.
+- A chain that fails to come up is retried every five minutes, and
+  shares and telemetry wait during each try. Leave dead boards out with
+  `MUJINA_S9_CHAINS`.
+- Boards with an NCT218 sensor give only an estimate of the chip
+  temperature.
+
 ## Design Notes
 
 These are the choices that are not obvious from the code alone.
@@ -292,7 +341,6 @@ These are the choices that are not obvious from the code alone.
   rolls neither versions nor midstates, so the job builder rolls them on
   the host: each job carries up to four midstates, one per block
   version, which is AsicBoost.
-
 - **The PIC is never written.** The Bitmain and Braiins OS sources both
   carry commands to erase and rewrite the PIC's program. This driver
   has no erase or write command at all, reads the factory data block
@@ -303,17 +351,17 @@ These are the choices that are not obvious from the code alone.
   board down by itself.
 - **The PIC's parser is quirky, and the fake copies it.** The firmware
   parses commands one byte per I2C transaction and drops a command if a
-  byte arrives while it is busy. The driver sends one byte per write with
-  retries, and the fake PIC in the tests rejects anything else, so the
-  tests fail if the driver ever batches bytes.
-- **Sensor reads never write to the sensor.** Temperature is read through
-  chip 61's I2C passthrough with the chain still mining; the driver only
-  reads registers, so a sensor configured by earlier firmware keeps its
-  setup.
+  byte arrives while it is busy. The driver sends one byte per write
+  with retries, and the fake PIC in the tests rejects anything else, so
+  the tests fail if the driver ever batches bytes.
+- **Sensor reads never write to the sensor.** Temperature is read
+  through chip 61's I2C passthrough with the chain still mining; the
+  driver only reads registers, so a sensor configured by earlier
+  firmware keeps its setup.
 - **New blocks void the FPGA queue.** On a new block the thread flushes
   queued work and bumps a generation counter, so nonces for old work are
-  dropped rather than submitted as stale shares, and they are not counted
-  against the chip that found them.
+  dropped rather than submitted as stale shares, and they are not
+  counted against the chip that found them.
 - **A failed chain does not stop the others.** A board that does not
   answer, or whose PIC does not start, is left off and logged; the other
   boards mine. A board that fails all three bring-up tries is switched
