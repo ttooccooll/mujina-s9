@@ -76,5 +76,15 @@ for cmd in summary devs temps fans tunerstatus; do
 done
 
 section "Pool"
-# URL and user only, never the password.
-grep -E '^[[:space:]]*(url|user)[[:space:]]*=' /etc/bosminer.toml 2>/dev/null || echo "no /etc/bosminer.toml"
+# The URL, and that a user is set. The user's value is hidden, as is any
+# login inside the URL, and the password is never read, so that the
+# output can be shared.
+mask_pool() {
+    sed -e 's/^\([[:space:]]*user[[:space:]]*=[[:space:]]*\).*/\1<hidden>/' \
+        -e 's#://.*@#://<hidden>@#'
+}
+if pool=$(grep -E '^[[:space:]]*(url|user)[[:space:]]*=' /etc/bosminer.toml 2>/dev/null); then
+    printf '%s\n' "$pool" | mask_pool
+else
+    echo "no /etc/bosminer.toml"
+fi
