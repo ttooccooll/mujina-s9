@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="620" viewBox="0 0 900 620" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<rect width="900" height="620" fill="#ffffff"/>
+<text x="20.0" y="30.0" font-size="19" fill="#191919" text-anchor="start" font-weight="600">Plain S9: energy per terahash against hashrate at every metered point</text>
+<text x="20.0" y="52.0" font-size="13" fill="#595959" text-anchor="start">Lower is better. Mujina's best settings use 8 to 12 % more energy per terahash than stock (87 to 89 J/TH against 80).</text>
+<circle cx="30.0" cy="78.0" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="44.0" y="83.0" font-size="13" fill="#191919" text-anchor="start">Mujina</text>
+<path d="M125.0 73.0L135.0 83.0M135.0 73.0L125.0 83.0" stroke="#f47230" stroke-width="2.5" fill="none"/>
+<text x="144.0" y="83.0" font-size="13" fill="#191919" text-anchor="start">Mujina, failed point</text>
+<path d="M310.0 71.0L317.0 78.0L310.0 85.0L303.0 78.0Z" fill="#257de0" stroke="#257de0" stroke-width="2"/>
+<text x="324.0" y="83.0" font-size="13" fill="#191919" text-anchor="start">Stock Braiins OS</text>
+<text x="20.0" y="108.0" font-size="13" fill="#595959" text-anchor="start">J/TH (watts at the wall divided by TH/s). Kill A Watt meter, mains 113.9 V.</text>
+<line x1="64.0" y1="530.0" x2="880.0" y2="530.0" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="534.0" font-size="13" fill="#595959" text-anchor="end">75</text>
+<line x1="64.0" y1="489.2" x2="880.0" y2="489.2" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="493.2" font-size="13" fill="#595959" text-anchor="end">80</text>
+<line x1="64.0" y1="448.4" x2="880.0" y2="448.4" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="452.4" font-size="13" fill="#595959" text-anchor="end">85</text>
+<line x1="64.0" y1="407.6" x2="880.0" y2="407.6" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="411.6" font-size="13" fill="#595959" text-anchor="end">90</text>
+<line x1="64.0" y1="366.8" x2="880.0" y2="366.8" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="370.8" font-size="13" fill="#595959" text-anchor="end">95</text>
+<line x1="64.0" y1="326.0" x2="880.0" y2="326.0" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="330.0" font-size="13" fill="#595959" text-anchor="end">100</text>
+<line x1="64.0" y1="285.2" x2="880.0" y2="285.2" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="289.2" font-size="13" fill="#595959" text-anchor="end">105</text>
+<line x1="64.0" y1="244.4" x2="880.0" y2="244.4" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="248.4" font-size="13" fill="#595959" text-anchor="end">110</text>
+<line x1="64.0" y1="203.6" x2="880.0" y2="203.6" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="207.6" font-size="13" fill="#595959" text-anchor="end">115</text>
+<line x1="64.0" y1="162.8" x2="880.0" y2="162.8" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="166.8" font-size="13" fill="#595959" text-anchor="end">120</text>
+<line x1="64.0" y1="122.0" x2="880.0" y2="122.0" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="126.0" font-size="13" fill="#595959" text-anchor="end">125</text>
+<line x1="126.8" y1="530.0" x2="126.8" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="126.8" y="551.0" font-size="13" fill="#595959" text-anchor="middle">8</text>
+<line x1="252.3" y1="530.0" x2="252.3" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="252.3" y="551.0" font-size="13" fill="#595959" text-anchor="middle">9</text>
+<line x1="377.8" y1="530.0" x2="377.8" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="377.8" y="551.0" font-size="13" fill="#595959" text-anchor="middle">10</text>
+<line x1="503.4" y1="530.0" x2="503.4" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="503.4" y="551.0" font-size="13" fill="#595959" text-anchor="middle">11</text>
+<line x1="628.9" y1="530.0" x2="628.9" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="628.9" y="551.0" font-size="13" fill="#595959" text-anchor="middle">12</text>
+<line x1="754.5" y1="530.0" x2="754.5" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="754.5" y="551.0" font-size="13" fill="#595959" text-anchor="middle">13</text>
+<line x1="880.0" y1="530.0" x2="880.0" y2="535.0" stroke="#595959" stroke-width="1"/>
+<text x="880.0" y="551.0" font-size="13" fill="#595959" text-anchor="middle">14</text>
+<text x="472.0" y="572.0" font-size="13" fill="#595959" text-anchor="middle">Hashrate, TH/s</text>
+<circle cx="817.2" cy="356.2" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="817.2" y="342.2" font-size="12" fill="#191919" text-anchor="middle">650 MHz / 8.8 V</text>
+<circle cx="689.2" cy="353.5" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="689.2" y="339.5" font-size="12" fill="#191919" text-anchor="middle">600 MHz / 8.8 V</text>
+<circle cx="531.0" cy="362.4" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="519.0" y="360.4" font-size="12" fill="#191919" text-anchor="end">600 MHz / 8.4 V (hot chain)</text>
+<circle cx="480.8" cy="378.8" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="468.8" y="377.8" font-size="12" fill="#191919" text-anchor="end">Tuner end state replayed, 8.3 V</text>
+<circle cx="477.0" cy="389.5" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="465.0" y="398.5" font-size="12" fill="#191919" text-anchor="end">Tuner from flat 550 MHz, 8.3 V (hot chain)</text>
+<circle cx="552.3" cy="414.8" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<circle cx="551.1" cy="412.8" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<circle cx="557.4" cy="423.1" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<circle cx="566.2" cy="425.3" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<circle cx="526.0" cy="435.5" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="514.0" y="449.5" font-size="12" fill="#191919" text-anchor="end">Tuner on, 8.2 V, 1.5 h in</text>
+<circle cx="642.7" cy="432.5" r="5" fill="#f47230" stroke="#f47230" stroke-width="2"/>
+<text x="654.7" y="437.5" font-size="12" fill="#191919" text-anchor="start">Mujina with stock&#x27;s clocks, 8.3 V</text>
+<path d="M130.6 174.4L140.6 184.4M140.6 174.4L130.6 184.4" stroke="#f47230" stroke-width="2.5" fill="none"/>
+<text x="147.6" y="184.4" font-size="12" fill="#191919" text-anchor="start">550 MHz / 8.2 V: failed, chips below their voltage knee</text>
+<path d="M723.1 481.6L730.1 488.6L723.1 495.6L716.1 488.6Z" fill="#257de0" stroke="#257de0" stroke-width="2"/>
+<text x="723.1" y="512.6" font-size="12" fill="#191919" text-anchor="middle">Stock Braiins OS, 1000 W target</text>
+<line x1="557.4" y1="430.4" x2="557.4" y2="461.5" stroke="#8c8c8c" stroke-width="1"/>
+<text x="557.4" y="472.9" font-size="12" fill="#191919" text-anchor="middle">550 MHz / 8.4 V, four runs: 10 min, 3 h,</text>
+<text x="557.4" y="488.9" font-size="12" fill="#191919" text-anchor="middle">8.2 h (fans at 25 percent) and 9.2 h</text>
+<text x="20.0" y="592.0" font-size="12" fill="#595959" text-anchor="start">The vertical axis starts at 75 J/TH. Points are 2.5 min to 9.2 h long, with one to three meter readings each.</text>
+<text x="20.0" y="608.0" font-size="12" fill="#595959" text-anchor="start">The 3 h run is plotted at its 15 min metered window.</text>
+</svg>

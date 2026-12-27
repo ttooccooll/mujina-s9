@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="535" viewBox="0 0 900 535" font-family="-apple-system, Helvetica, Arial, sans-serif">
+<rect width="900" height="535" fill="#ffffff"/>
+<text x="20.0" y="30.0" font-size="19" fill="#191919" text-anchor="start" font-weight="600">Chain 6 chip-to-board gap: 36 Mujina bring-ups with one chip&#x27;s clock changed</text>
+<text x="20.0" y="52.0" font-size="13" fill="#595959" text-anchor="start">Plain S9 at 8.4 V, the other chips at 550 MHz, read at 30 s of uptime, about 20 s after chain 6 came up. Arms in the fixed order N N S C.</text>
+<circle cx="30.0" cy="72.0" r="5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<text x="44.0" y="77.0" font-size="13" fill="#191919" text-anchor="start">N: chip 62 held at 487.5 MHz: 0 hot of 18</text>
+<rect x="325.0" y="67.0" width="10" height="10" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<text x="344.0" y="77.0" font-size="13" fill="#191919" text-anchor="start">S: sensor chip 61 held instead: 3 hot of 8</text>
+<path d="M640.0 66.0L646.0 72.0L640.0 78.0L634.0 72.0Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<text x="654.0" y="77.0" font-size="13" fill="#191919" text-anchor="start">C: neither chip held: 2 hot of 8</text>
+<rect x="25.0" y="88.0" width="10" height="10" fill="#595959" stroke="#595959" stroke-width="2"/>
+<path d="M46.0 87.0L52.0 93.0L46.0 99.0L40.0 93.0Z" fill="#595959" stroke="#595959" stroke-width="2"/>
+<text x="60.0" y="98.0" font-size="13" fill="#191919" text-anchor="start">Filled marker: hot bring-up (gap of 19 °C or more)</text>
+<path d="M26.0 110.0L34.0 118.0M34.0 110.0L26.0 118.0" stroke="#595959" stroke-width="2.5" fill="none"/>
+<text x="44.0" y="119.0" font-size="13" fill="#191919" text-anchor="start">Stopped by the error guard at 30 s of uptime, not counted; shown at its one reading</text>
+<line x1="64.0" y1="452.0" x2="880.0" y2="452.0" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="456.0" font-size="13" fill="#595959" text-anchor="end">12</text>
+<line x1="64.0" y1="408.9" x2="880.0" y2="408.9" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="412.9" font-size="13" fill="#595959" text-anchor="end">14</text>
+<line x1="64.0" y1="365.7" x2="880.0" y2="365.7" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="369.7" font-size="13" fill="#595959" text-anchor="end">16</text>
+<line x1="64.0" y1="322.6" x2="880.0" y2="322.6" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="326.6" font-size="13" fill="#595959" text-anchor="end">18</text>
+<line x1="64.0" y1="279.4" x2="880.0" y2="279.4" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="283.4" font-size="13" fill="#595959" text-anchor="end">20</text>
+<line x1="64.0" y1="236.3" x2="880.0" y2="236.3" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="240.3" font-size="13" fill="#595959" text-anchor="end">22</text>
+<line x1="64.0" y1="193.1" x2="880.0" y2="193.1" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="197.1" font-size="13" fill="#595959" text-anchor="end">24</text>
+<line x1="64.0" y1="150.0" x2="880.0" y2="150.0" stroke="#dcdcdc" stroke-width="1"/>
+<text x="54.0" y="154.0" font-size="13" fill="#595959" text-anchor="end">26</text>
+<text x="20.0" y="140.0" font-size="13" fill="#595959" text-anchor="start">Chip minus board, °C</text>
+<text x="86.1" y="472.0" font-size="13" fill="#595959" text-anchor="middle">1</text>
+<text x="196.3" y="472.0" font-size="13" fill="#595959" text-anchor="middle">6</text>
+<text x="328.6" y="472.0" font-size="13" fill="#595959" text-anchor="middle">12</text>
+<text x="461.0" y="472.0" font-size="13" fill="#595959" text-anchor="middle">18</text>
+<text x="593.3" y="472.0" font-size="13" fill="#595959" text-anchor="middle">24</text>
+<text x="725.6" y="472.0" font-size="13" fill="#595959" text-anchor="middle">30</text>
+<text x="857.9" y="472.0" font-size="13" fill="#595959" text-anchor="middle">36</text>
+<text x="472.0" y="494.0" font-size="13" fill="#595959" text-anchor="middle">Cycle number</text>
+<line x1="64.0" y1="301.0" x2="880.0" y2="301.0" stroke="#191919" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="70.0" y="294.0" font-size="13" fill="#191919" text-anchor="start">19 °C threshold</text>
+<path d="M390.8 413.5L398.8 421.5M398.8 413.5L390.8 421.5" stroke="#595959" stroke-width="2.5" fill="none"/>
+<path d="M853.9 400.5L861.9 408.5M861.9 400.5L853.9 408.5" stroke="#595959" stroke-width="2.5" fill="none"/>
+<circle cx="86.1" cy="374.3" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="108.1" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="125.7" y="413.0" width="9.0" height="9.0" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<path d="M152.2 394.7L157.7 400.2L152.2 405.7L146.7 400.2Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="174.3" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="196.3" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="213.9" y="417.3" width="9.0" height="9.0" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<path d="M240.4 222.2L245.9 227.7L240.4 233.2L234.9 227.7Z" fill="#257de0" stroke="#257de0" stroke-width="2"/>
+<circle cx="262.5" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="284.5" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="302.1" y="413.0" width="9.0" height="9.0" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<path d="M328.6 399.0L334.1 404.5L328.6 410.0L323.1 404.5Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="350.7" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="372.8" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<path d="M416.9 386.1L422.4 391.6L416.9 397.1L411.4 391.6Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="438.9" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="461.0" cy="380.8" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="478.5" y="221.0" width="9.0" height="9.0" fill="#00b894" stroke="#00b894" stroke-width="2"/>
+<path d="M505.1 399.0L510.6 404.5L505.1 410.0L499.6 404.5Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="527.1" cy="385.1" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="549.2" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="566.7" y="417.3" width="9.0" height="9.0" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<path d="M593.3 396.9L598.8 402.4L593.3 407.9L587.8 402.4Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="615.4" cy="385.1" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="637.4" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="655.0" y="218.8" width="9.0" height="9.0" fill="#00b894" stroke="#00b894" stroke-width="2"/>
+<path d="M681.5 399.0L687.0 404.5L681.5 410.0L676.0 404.5Z" fill="#ffffff" stroke="#257de0" stroke-width="2"/>
+<circle cx="703.6" cy="380.8" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="725.6" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="743.2" y="417.3" width="9.0" height="9.0" fill="#ffffff" stroke="#00b894" stroke-width="2"/>
+<path d="M769.7 230.8L775.2 236.3L769.7 241.8L764.2 236.3Z" fill="#257de0" stroke="#257de0" stroke-width="2"/>
+<circle cx="791.8" cy="380.8" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<circle cx="813.8" cy="383.0" r="4.5" fill="#ffffff" stroke="#f47230" stroke-width="2"/>
+<rect x="831.4" y="221.0" width="9.0" height="9.0" fill="#00b894" stroke="#00b894" stroke-width="2"/>
+<text x="20.0" y="524.0" font-size="12" fill="#595959" text-anchor="start">Chip 62 sits beside the sensor chip; stock runs it at 482.5 MHz. Chip 0 of each chain ran at 512.5 MHz in every arm. The vertical axis starts at 12 °C.</text>
+</svg>
