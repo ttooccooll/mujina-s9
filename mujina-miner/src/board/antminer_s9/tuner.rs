@@ -251,6 +251,18 @@ impl ChainTuner {
         changed.then(|| self.clocks())
     }
 
+    /// Starts every judgement over after the chain was brought up again:
+    /// its counts are back at zero and its chips at their starting clocks.
+    /// Ceilings stay, since a power cycle does not make a chip any better.
+    pub fn restarted(&mut self, clocks: &[u64], counts: &[ChipCounts]) {
+        self.applied(clocks);
+        for (i, chip) in self.chips.iter_mut().enumerate() {
+            chip.base = counts.get(i).copied().unwrap_or_default();
+            chip.expected = 0.0;
+            chip.clean_at_ceiling = 0;
+        }
+    }
+
     /// Records the clocks the chain set, which can differ from the ones
     /// asked for by the PLL's rounding.
     pub fn applied(&mut self, clocks: &[u64]) {
@@ -474,6 +486,31 @@ mod tests {
         let counts = [ChipCounts { good, bad: 0 }];
         assert_eq!(tuner.update(&counts, dt, false), None);
         assert_eq!(tuner.clocks(), vec![650 * MHZ]);
+    }
+
+    #[test]
+    fn a_restarted_chain_is_judged_on_its_new_counts() {
+        let start = 650 * MHZ;
+        let before = [ChipCounts { good: 900, bad: 3 }; 2];
+        let mut tuner = ChainTuner::new(settings(), &[start; 2], &before);
+        // Most of a judgement has passed when the chain is brought up
+        // again, which sets its counts back to zero.
+        let dt = window(&tuner, start);
+        assert_eq!(tuner.update(&before, dt.mul_f64(0.9), true), None);
+        let lower = 637_500_000;
+        tuner.restarted(&[lower; 2], &[ChipCounts::default(); 2]);
+        assert_eq!(tuner.clocks(), vec![lower; 2]);
+
+        // The time before the restart no longer counts.
+        let part = dt.mul_f64(0.5);
+        let good = tuner.expected_nonces(lower, part).round() as u64;
+        let counts = [ChipCounts { good, bad: 0 }; 2];
+        assert_eq!(tuner.update(&counts, part, true), None);
+
+        // A clean chip steps up from the clock the chain came up with.
+        let good = tuner.expected_nonces(lower, part + dt).round() as u64;
+        let counts = [ChipCounts { good, bad: 0 }; 2];
+        assert_eq!(tuner.update(&counts, dt, true), Some(vec![start; 2]));
     }
 
     #[test]

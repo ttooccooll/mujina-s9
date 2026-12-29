@@ -154,6 +154,8 @@ about 1015 W on the same machine.
 | `MUJINA_S9_TICKET_DIFF` | `64` | Difficulty of the nonces the chips report. |
 | `MUJINA_S9_QUEUE_JOBS` | `8` | Jobs queued in the FPGA. |
 | `MUJINA_S9_ACCEPT_FEWER_CHIPS` | off | Mine on a board that answers with fewer than 63 chips. |
+| `MUJINA_S9_HOT_GAP_C` | `18` up to 575 MHz | Bring a chain up again if its sensor chip reads this many °C or more above the board, 10 to 50. 0 turns the check off. Unset, a chain with a mean clock above 600 MHz is not checked; a value set here applies at any clock. |
+| `MUJINA_S9_HOT_BRINGUP_TRIES` | `3` | Most times each chain is brought up again for running hot, 0 to 10. 0 only logs a hot chain. |
 | `MUJINA_S9_TARGET_TEMP` | `80` | Chip temperature the fans aim for, in °C. |
 | `MUJINA_S9_HOT_TEMP` | `95` | Fans at full speed from here. |
 | `MUJINA_S9_DANGEROUS_TEMP` | `105` | All chains off from here. |
@@ -199,6 +201,21 @@ Each chain comes up much the way Braiins OS brings it up:
 
 If a check finds chips missing, the chain is power cycled and brought up
 again, three tries in all.
+
+A chain can also pass every check and still come up hot, with one chip
+far above its board and 5 to 7 % less hashrate, until its next power
+cycle. From 45 to 180 seconds after bring-up the hash thread compares
+the two readings of the board's sensor. If the chip is 18 °C or more
+above the board (`MUJINA_S9_HOT_GAP_C`), the chain is power cycled and
+brought up again, at most three times in one run of the daemon
+(`MUJINA_S9_HOT_BRINGUP_TRIES`). A chain that still comes up hot after
+that is left mining, and the log says so. Healthy chains read 12 to 16
+°C at 550 MHz and hot ones 21 to 23 °C. The gap grows with the clock: on
+one S9 a chain that was not hot read 17 °C at 600 MHz, and such chains
+read up to 24 °C at 650 MHz. So unless `MUJINA_S9_HOT_GAP_C` is set, a
+chain is checked only while its mean clock is 575 MHz or less, which
+leaves out the default 650 MHz. A board whose sensor gives no chip
+reading is not checked, since its chip temperature is only an estimate.
 
 The order of steps 4 and 5 matters. The first version wrote the 650 MHz
 PLL value and then, straight after it, the new link speed. A chip still
@@ -289,6 +306,8 @@ can do. With `MUJINA_S9_TUNE=1` each chip gets its own clock:
   not cap a chip for good.
 - Step-ups wait while the fans run at 90 % or more, or the hottest chip
   is within 5 °C of the hot mark.
+- When a chain is brought up again, its chips go back to the clocks they
+  started the run with and counting starts over. Their ceilings stay.
 
 The FPGA paces work for the fastest chip on the chain, as Braiins OS
 does, so no chip runs out of nonces; slower chips just get new work a
@@ -313,7 +332,12 @@ the full list with the measurements behind it. The main ones:
   powered off and brought up again. On that machine the evidence points
   to one weak chip run above its stock clock, as the [hot-chain
   document](../../../docs/s9-evidence/hot-chain6-bringup.md) describes.
-  Mujina does not detect this.
+  At mean clocks up to 575 MHz Mujina now looks for this after each
+  bring-up and brings a hot chain up again, up to three times, see
+  [Bring-up](#bring-up). Above that, the default 650 MHz included, it
+  looks only if `MUJINA_S9_HOT_GAP_C` is set. It does not slow the weak
+  chip down, so each new try can come up hot too. The check has not been
+  tested on hardware yet.
 - The default 650 MHz and 8.8 V is hard on the supply on 110 to 120 V
   mains, and took an S9i to an estimated 97 °C with its fans at full
   speed.

@@ -220,6 +220,18 @@ const GROUPS: &[EnvGroup] = &[
                 example: None,
             },
             EnvVar {
+                name: "MUJINA_S9_HOT_GAP_C",
+                summary: "Bring a chain up again when, shortly after bring-up, its sensor chip reads this many C or more above the board. 10 to 50, or 0 to turn the check off.",
+                default: Some("18 at a mean clock of up to 575 MHz, no check above"),
+                example: None,
+            },
+            EnvVar {
+                name: "MUJINA_S9_HOT_BRINGUP_TRIES",
+                summary: "Most times each chain is brought up again for running hot, 0 to 10. After that it is left up. 0 only logs a hot chain.",
+                default: Some("3"),
+                example: None,
+            },
+            EnvVar {
                 name: "MUJINA_S9_TARGET_TEMP",
                 summary: "Hottest chip temperature in C the fans aim for.",
                 default: Some("80"),

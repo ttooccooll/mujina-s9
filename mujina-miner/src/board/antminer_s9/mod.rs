@@ -347,6 +347,7 @@ pub async fn create_board<M: Mmio + 'static>(
             control: thread.control(),
             chip_stats: thread.chip_stats(),
             tuner: None,
+            tuned_bring_up: None,
             bad_cores: factory.bad_cores,
             last_tuned: None,
             last: None,
@@ -408,6 +409,8 @@ struct ChainWatch {
     control: ChainControl,
     chip_stats: ChipStats,
     tuner: Option<ChainTuner>,
+    /// The bring-up the tuner's counts and clocks belong to.
+    tuned_bring_up: Option<u64>,
     /// Bad cores per chip from the factory test, for the tuner.
     bad_cores: Option<Vec<u8>>,
     last_tuned: Option<Instant>,
@@ -614,11 +617,24 @@ impl Monitor {
 
         let mut changed = false;
         for chain in &mut self.chains {
+            // While the chain comes up its counts are zero and its clocks
+            // still rising, so there is nothing to judge.
+            let bring_up = chain.control.bring_up();
             let clocks = chain.control.clocks();
-            if clocks.is_empty() {
+            if bring_up.is_none() || clocks.is_empty() {
                 continue;
             }
             let counts = chain.chip_stats.read().unwrap().clone();
+            if chain.tuned_bring_up != bring_up {
+                chain.tuned_bring_up = bring_up;
+                if let Some(tuner) = chain.tuner.as_mut() {
+                    // Judged against the old counts, every chip would
+                    // seem to have lost nonces and step down.
+                    tuner.restarted(&clocks, &counts);
+                    chain.last_tuned = Some(now);
+                    continue;
+                }
+            }
             let Some(tuner) = chain.tuner.as_mut() else {
                 let mut tuner = ChainTuner::new(settings.clone(), &clocks, &counts);
                 if let Some(bad) = &chain.bad_cores {

@@ -114,6 +114,20 @@ impl S9Config {
         if let Some(v) = get("MUJINA_S9_ACCEPT_FEWER_CHIPS") {
             c.accept_fewer_chips = matches!(v.trim(), "1" | "true" | "yes");
         }
+        if let Some(gap) = parse("MUJINA_S9_HOT_GAP_C")? {
+            // A healthy chain reads 12 to 16 C at 550 MHz, so a gap much
+            // below that would restart every chain.
+            if gap != 0.0 && !(10.0..=50.0).contains(&gap) {
+                bail!("MUJINA_S9_HOT_GAP_C={gap} is neither 0 nor within 10 to 50");
+            }
+            c.hot_gap_c = Some(gap as f32);
+        }
+        if let Some(n) = parse("MUJINA_S9_HOT_BRINGUP_TRIES")? {
+            if !(0.0..=10.0).contains(&n) || n.fract() != 0.0 {
+                bail!("MUJINA_S9_HOT_BRINGUP_TRIES={n} is not a whole number from 0 to 10");
+            }
+            c.hot_bring_up_tries = n as u32;
+        }
 
         let l = &mut config.limits;
         if let Some(t) = parse("MUJINA_S9_TARGET_TEMP")? {
@@ -227,6 +241,8 @@ mod tests {
         assert_eq!(c.chain.frequency_hz, 650_000_000);
         assert_eq!(c.chain.voltage, Voltage::from_mv(8800));
         assert_eq!(c.fan_percent, None);
+        assert_eq!(c.chain.hot_gap_c, None);
+        assert_eq!(c.chain.hot_bring_up_tries, 3);
     }
 
     #[test]
@@ -239,6 +255,8 @@ mod tests {
             ("MUJINA_S9_TARGET_TEMP", "75"),
             ("MUJINA_S9_FAN_PERCENT", "60"),
             ("MUJINA_S9_ACCEPT_FEWER_CHIPS", "1"),
+            ("MUJINA_S9_HOT_GAP_C", "19.5"),
+            ("MUJINA_S9_HOT_BRINGUP_TRIES", "5"),
         ])
         .unwrap();
         assert_eq!(c.chains, vec![6, 8]);
@@ -248,6 +266,14 @@ mod tests {
         assert_eq!(c.limits.target, 75.0);
         assert_eq!(c.fan_percent, Some(60));
         assert!(c.chain.accept_fewer_chips);
+        assert_eq!(c.chain.hot_gap_c, Some(19.5));
+        assert_eq!(c.chain.hot_bring_up_tries, 5);
+    }
+
+    #[test]
+    fn a_zero_gap_turns_the_hot_check_off() {
+        let c = config(&[("MUJINA_S9_HOT_GAP_C", "0")]).unwrap();
+        assert_eq!(c.chain.hot_gap_c, Some(0.0));
     }
 
     #[test]
@@ -283,5 +309,10 @@ mod tests {
         assert!(config(&[("MUJINA_S9_CHAINS", "9")]).is_err());
         assert!(config(&[("MUJINA_S9_TICKET_DIFF", "100")]).is_err());
         assert!(config(&[("MUJINA_S9_HOT_TEMP", "70")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_GAP_C", "5")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_GAP_C", "-18")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_GAP_C", "nan")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_BRINGUP_TRIES", "11")]).is_err());
+        assert!(config(&[("MUJINA_S9_HOT_BRINGUP_TRIES", "1.5")]).is_err());
     }
 }

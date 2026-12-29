@@ -156,6 +156,14 @@ impl BoardTemperature {
         self.remote
             .or_else(|| self.local.map(|t| t + LOCAL_TO_CHIP_OFFSET_C))
     }
+
+    /// How far the chip's diode reads above the board.
+    ///
+    /// `None` unless both were measured: the estimate in [`Self::chip`]
+    /// says nothing about the chip itself.
+    pub fn chip_over_board(&self) -> Option<f32> {
+        Some(self.remote? - self.local?)
+    }
 }
 
 #[cfg(test)]
@@ -183,6 +191,7 @@ mod tests {
         let t = SensorKind::Tmp451.decode(false, &bytes).unwrap();
         assert_eq!(t.local, Some(23.1875));
         assert_eq!(t.remote, Some(41.25));
+        assert_eq!(t.chip_over_board(), Some(18.0625));
     }
 
     #[test]
@@ -192,6 +201,7 @@ mod tests {
             .unwrap();
         assert_eq!(open.remote, None);
         assert_eq!(open.chip(), Some(42.0 + LOCAL_TO_CHIP_OFFSET_C));
+        assert_eq!(open.chip_over_board(), None);
 
         let shorted = SensorKind::Adt7461.decode(true, &[0, 0x6a, 0]).unwrap();
         assert_eq!(shorted.remote, None);

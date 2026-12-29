@@ -91,6 +91,22 @@ pub struct ChainSettings {
     /// A chain fed work that returns no good nonce for this long is
     /// brought up again.
     pub nonce_watchdog: Duration,
+    /// A chain whose sensor chip reads at least this many degrees C above
+    /// its board came up hot and is brought up again. Zero turns the
+    /// check off. `None` uses [`DEFAULT_HOT_GAP_C`], and only while the
+    /// chain's mean clock is within [`DEFAULT_HOT_GAP_MAX_HZ`].
+    pub hot_gap_c: Option<f32>,
+    /// Most times the thread brings its chain up again for running hot.
+    /// Counted over the thread's life, so a chain that always comes up
+    /// hot is left mining in the end.
+    pub hot_bring_up_tries: u32,
+    /// The hot check starts this long after bring-up, once the
+    /// temperatures have settled.
+    pub hot_gap_after: Duration,
+    /// The hot check ends this long after bring-up. A chain that comes up
+    /// hot shows it from the first readings, so a gap that opens later has
+    /// another cause.
+    pub hot_gap_until: Duration,
     /// After a chain fails every bring-up try, it stays off this long
     /// before it is tried again.
     pub retry_after: Duration,
@@ -119,10 +135,25 @@ impl Default for ChainSettings {
             // A chain returns about 17 good nonces a second at 650 MHz,
             // and still several at the lowest clock the S9 runs.
             nonce_watchdog: Duration::from_secs(90),
+            hot_gap_c: None,
+            hot_bring_up_tries: 3,
+            hot_gap_after: Duration::from_secs(45),
+            hot_gap_until: Duration::from_secs(180),
             retry_after: Duration::from_secs(300),
         }
     }
 }
+
+/// Gap between sensor chip and board that marks a hot chain, unless set.
+/// Measured at 550 MHz: up to 15.6 C on a healthy chain, 21 C or more on
+/// a hot one.
+pub const DEFAULT_HOT_GAP_C: f32 = 18.0;
+
+/// Highest mean clock [`DEFAULT_HOT_GAP_C`] is used at. The gap grows
+/// with the clock: at 600 MHz a chain that was not hot read 17.4 C,
+/// within 1 C of the limit, and at 650 MHz such chains read up to 24 C,
+/// so the default would restart them for nothing.
+pub const DEFAULT_HOT_GAP_MAX_HZ: u64 = 575_000_000;
 
 /// Good and bad nonces from one chip since bring-up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -138,15 +169,28 @@ pub type ChipStats = Arc<RwLock<Vec<ChipCounts>>>;
 /// the chain is up.
 pub type ChipClocks = Arc<RwLock<Vec<u64>>>;
 
+/// Which bring-up the chain is running on, counted from 1. `None` while
+/// the chain is off or being brought up.
+type CurrentBringUp = Arc<RwLock<Option<u64>>>;
+
 /// Changes a running chain's clocks. The board keeps one to tune the
 /// chips while the scheduler owns the thread.
 #[derive(Clone)]
 pub struct ChainControl {
     command_tx: mpsc::Sender<ThreadCommand>,
     clocks: ChipClocks,
+    bring_up: CurrentBringUp,
 }
 
 impl ChainControl {
+    /// Which bring-up the chain is running on, counted from 1. Each one
+    /// starts the chips' counts and clocks over. `None` until the chain
+    /// is fully up: while its clocks are still being raised,
+    /// [`Self::clocks`] gives the clock of the moment.
+    pub fn bring_up(&self) -> Option<u64> {
+        *self.bring_up.read().unwrap()
+    }
+
     /// Each chip's clock as last set. Empty until the chain is up.
     pub fn clocks(&self) -> Vec<u64> {
         self.clocks.read().unwrap().clone()
@@ -173,6 +217,7 @@ pub struct Bm1387Thread {
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
     clocks: ChipClocks,
+    bring_up: CurrentBringUp,
     temperature: watch::Receiver<Option<BoardTemperature>>,
 }
 
@@ -189,6 +234,7 @@ impl Bm1387Thread {
         let status = Arc::new(RwLock::new(HashThreadStatus::default()));
         let chip_stats = ChipStats::default();
         let clocks = ChipClocks::default();
+        let bring_up = CurrentBringUp::default();
         let (temperature_tx, temperature) = watch::channel(None);
 
         let outputs = Outputs {
@@ -196,6 +242,7 @@ impl Bm1387Thread {
             status: status.clone(),
             chip_stats: chip_stats.clone(),
             clocks: clocks.clone(),
+            bring_up: bring_up.clone(),
             temperature_tx,
         };
         let actor = Actor::new(name.clone(), settings, fpga, peripherals, outputs);
@@ -209,6 +256,7 @@ impl Bm1387Thread {
             status,
             chip_stats,
             clocks,
+            bring_up,
             temperature,
         }
     }
@@ -218,6 +266,7 @@ impl Bm1387Thread {
         ChainControl {
             command_tx: self.command_tx.clone(),
             clocks: self.clocks.clone(),
+            bring_up: self.bring_up.clone(),
         }
     }
 
@@ -389,6 +438,9 @@ struct Actor<M> {
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
     clocks: ChipClocks,
+    bring_up: CurrentBringUp,
+    /// Times the chain came up.
+    bring_ups: u64,
     temperature_tx: watch::Sender<Option<BoardTemperature>>,
     sensor: Sensor,
     up_since: Option<Instant>,
@@ -396,6 +448,11 @@ struct Actor<M> {
     last_good: Instant,
     /// Set when bring-up failed every try: the chain stays off until then.
     down_until: Option<Instant>,
+    /// Times the chain was brought up again for running hot. Never reset,
+    /// so the restarts cannot go on forever.
+    hot_restarts: u32,
+    /// Set once the log says that a hot chain is being left up.
+    hot_reported: bool,
     /// Shares dropped because the scheduler was not taking them.
     shares_dropped: u64,
 
@@ -422,6 +479,7 @@ struct Outputs {
     status: Arc<RwLock<HashThreadStatus>>,
     chip_stats: ChipStats,
     clocks: ChipClocks,
+    bring_up: CurrentBringUp,
     temperature_tx: watch::Sender<Option<BoardTemperature>>,
 }
 
@@ -438,6 +496,7 @@ impl<M: Mmio> Actor<M> {
             status,
             chip_stats,
             clocks,
+            bring_up,
             temperature_tx,
         } = outputs;
         let ticket_target = settings
@@ -452,11 +511,15 @@ impl<M: Mmio> Actor<M> {
             status,
             chip_stats,
             clocks,
+            bring_up,
+            bring_ups: 0,
             temperature_tx,
             sensor: Sensor::Unprobed { tries: 0 },
             up_since: None,
             last_good: Instant::now(),
             down_until: None,
+            hot_restarts: 0,
+            hot_reported: false,
             shares_dropped: 0,
             chips: 0,
             initialized: false,
@@ -523,11 +586,24 @@ impl<M: Mmio> Actor<M> {
                     }
                 }
 
-                _ = poll.tick(), if self.initialized => self.poll().await,
+                // Both can bring the chain up again, which takes longer
+                // than the monitor waits for this thread to stop. Going on
+                // with it would power a board that was just shut down.
+                _ = poll.tick(), if self.initialized => {
+                    tokio::select! {
+                        _ = self.poll() => {}
+                        _ = shutdown_rx.changed() => break,
+                    }
+                }
 
                 _ = status_tick.tick(), if self.initialized => self.report_status().await,
 
-                _ = temperature_tick.tick(), if self.initialized => self.update_temperature().await,
+                _ = temperature_tick.tick(), if self.initialized => {
+                    tokio::select! {
+                        _ = self.update_temperature() => {}
+                        _ = shutdown_rx.changed() => break,
+                    }
+                }
             }
         }
 
@@ -628,7 +704,12 @@ impl<M: Mmio> Actor<M> {
         // No clocks until the chain is up, so the board does not take an
         // old temperature, or the sensor's silence, as current.
         self.clocks.write().unwrap().clear();
+        *self.bring_up.write().unwrap() = None;
         self.temperature_tx.send_replace(None);
+        // The reset below also takes the sensor chip's pins off its I2C
+        // master. Only a probe puts them back, and without them the sensor
+        // can read as zeros.
+        self.sensor = Sensor::Unprobed { tries: 0 };
 
         // Power cycle into reset at the open-core voltage.
         self.fpga.disable();
@@ -1024,6 +1105,8 @@ impl<M: Mmio> Actor<M> {
                 self.down_until = None;
                 self.up_since = Some(Instant::now());
                 self.last_good = Instant::now();
+                self.bring_ups += 1;
+                *self.bring_up.write().unwrap() = Some(self.bring_ups);
                 Ok(())
             }
             Err(e) => {
@@ -1049,6 +1132,60 @@ impl<M: Mmio> Actor<M> {
             silent_s = self.last_good.elapsed().as_secs(),
             "No good nonces from the chain; bringing it up again"
         );
+        self.restart_chain().await;
+    }
+
+    /// Restarts a chain that came up hot: the chip its sensor watches runs
+    /// far above the board and the chain makes 5 to 7 % less hashrate.
+    /// Nothing done to a running chain has cleared that state, only a
+    /// power cycle.
+    async fn restart_if_hot(&mut self, reading: BoardTemperature) {
+        let s = &self.settings;
+        let limit = match s.hot_gap_c {
+            Some(gap) => gap,
+            None if self.mean_clock() <= DEFAULT_HOT_GAP_MAX_HZ => DEFAULT_HOT_GAP_C,
+            None => return,
+        };
+        // An idle chain is cool however it came up.
+        if limit <= 0.0 || self.task_info.is_none() {
+            return;
+        }
+        let in_window = self
+            .up_since
+            .is_some_and(|t| (s.hot_gap_after..s.hot_gap_until).contains(&t.elapsed()));
+        if !in_window {
+            return;
+        }
+        let Some(gap_c) = reading.chip_over_board().filter(|&gap| gap >= limit) else {
+            return;
+        };
+        let tries = s.hot_bring_up_tries;
+        if self.hot_restarts >= tries {
+            if !self.hot_reported {
+                self.hot_reported = true;
+                warn!(
+                    chain = %self.name,
+                    gap_c = format!("{gap_c:.1}"),
+                    restarts = self.hot_restarts,
+                    "Chain came up hot and is left up: no tries remain"
+                );
+            }
+            return;
+        }
+        self.hot_restarts += 1;
+        warn!(
+            chain = %self.name,
+            gap_c = format!("{gap_c:.1}"),
+            attempt = self.hot_restarts,
+            tries,
+            "Chain came up hot; bringing it up again"
+        );
+        self.restart_chain().await;
+    }
+
+    /// Power cycles a chain that is up and goes on with its task. If the
+    /// chain does not come back, the task is dropped.
+    async fn restart_chain(&mut self) {
         self.fpga.flush_jobs();
         self.initialized = false;
         if self.start_chain().await.is_ok() {
@@ -1237,6 +1374,9 @@ impl<M: Mmio> Actor<M> {
         };
         self.status.write().unwrap().temperature_c = reading.and_then(|t| t.chip());
         self.temperature_tx.send_replace(reading);
+        if let Some(reading) = reading {
+            self.restart_if_hot(reading).await;
+        }
     }
 
     async fn probe_sensor(&mut self) -> Result<(u8, SensorKind), ProbeError> {
@@ -1700,6 +1840,212 @@ mod tests {
         fake.state().sim.zero_bits = 4;
         let before = good();
         wait_until("no nonces after the restart", || good() > before).await;
+    }
+
+    /// Settings for the hot check with its times cut short. The check
+    /// starts late enough for a test to change the sensor after a restart.
+    fn hot_check_settings() -> ChainSettings {
+        ChainSettings {
+            frequency_hz: 550_000_000,
+            temperature_interval: Duration::from_millis(20),
+            hot_gap_after: Duration::from_millis(200),
+            hot_gap_until: Duration::from_secs(60),
+            ..settings(62)
+        }
+    }
+
+    /// A TMP451 in the standard range on a 45 C board, with the chip's
+    /// diode `gap` degrees above it.
+    fn sensor_with_gap(gap: u8) -> SimI2cDevice {
+        SimI2cDevice::new(
+            0x4c,
+            &[
+                (0xfe, 0x55),
+                (0xff, 0x13),
+                (0x03, 0x00),
+                (0x02, 0x00),
+                (0x00, 45),
+                (0x15, 0x00),
+                (0x01, 45 + gap),
+                (0x10, 0x00),
+            ],
+        )
+    }
+
+    fn release_count(log: &Log) -> usize {
+        let log = log.0.lock().unwrap();
+        log.iter().filter(|e| *e == "release").count()
+    }
+
+    /// Runs a chain with `sensor` until the hot check has seen several
+    /// readings, and checks that it was brought up only once.
+    async fn assert_not_restarted(settings: ChainSettings, sensor: SimI2cDevice) {
+        let (mut thread, fake, log, _shutdown) = thread(62, settings);
+        fake.state().sim.nonce_window = 0..16;
+        fake.state().sim.attach_i2c(SENSOR_CHIP_INDEX, sensor);
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        let temperature = thread.temperature();
+        wait_until("no reading", || temperature.borrow().is_some()).await;
+        time::sleep(Duration::from_millis(800)).await;
+        assert!(temperature.borrow().is_some());
+        assert_eq!(release_count(&log), 1);
+    }
+
+    #[tokio::test]
+    async fn a_chain_that_comes_up_hot_is_brought_up_again() {
+        let (mut thread, fake, log, _shutdown) = thread(62, hot_check_settings());
+        // Few nonces per job, so the second bring-up is quick in a debug build.
+        fake.state().sim.nonce_window = 0..16;
+        fake.state()
+            .sim
+            .attach_i2c(SENSOR_CHIP_INDEX, sensor_with_gap(22));
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        let control = thread.control();
+        assert_eq!(control.bring_up(), Some(1));
+        wait_until("the hot chain was not restarted", || {
+            release_count(&log) >= 2
+        })
+        .await;
+
+        // This time the chain comes up healthy, and stays up.
+        fake.state()
+            .sim
+            .attach_i2c(SENSOR_CHIP_INDEX, sensor_with_gap(14));
+        let temperature = thread.temperature();
+        wait_until("the sensor was not read after the restart", || {
+            temperature.borrow().is_some()
+        })
+        .await;
+        let sent = fake.state().jobs_sent;
+        time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(release_count(&log), 2);
+        assert_eq!(control.bring_up(), Some(2));
+        assert!(fake.state().jobs_sent > sent, "the chain went back to work");
+        // The restart left the sensor readable, not returning zeros.
+        assert_eq!(
+            *temperature.borrow(),
+            Some(BoardTemperature {
+                local: Some(45.0),
+                remote: Some(59.0),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_healthy_gap_does_not_restart_the_chain() {
+        assert_not_restarted(hot_check_settings(), sensor_with_gap(14)).await;
+    }
+
+    #[tokio::test]
+    async fn the_default_gap_is_not_used_at_650_mhz() {
+        // Chain 8 of a plain S9 read 24 C at this clock without being hot.
+        let settings = ChainSettings {
+            frequency_hz: 650_000_000,
+            ..hot_check_settings()
+        };
+        assert_not_restarted(settings, sensor_with_gap(24)).await;
+    }
+
+    #[tokio::test]
+    async fn a_gap_that_was_set_is_used_at_any_clock() {
+        let settings = ChainSettings {
+            frequency_hz: 650_000_000,
+            hot_gap_c: Some(26.0),
+            ..hot_check_settings()
+        };
+        let (mut thread, fake, log, _shutdown) = thread(62, settings);
+        fake.state().sim.nonce_window = 0..16;
+        fake.state()
+            .sim
+            .attach_i2c(SENSOR_CHIP_INDEX, sensor_with_gap(30));
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        wait_until("the hot chain was not restarted", || {
+            release_count(&log) >= 2
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_cuts_a_hot_restart_short() {
+        // Slow enough that the restart is far from done when the shutdown
+        // comes.
+        let settings = ChainSettings {
+            power_delay: Duration::from_millis(200),
+            ..hot_check_settings()
+        };
+        let (mut thread, fake, log, shutdown) = thread(62, settings);
+        fake.state().sim.nonce_window = 0..16;
+        fake.state()
+            .sim
+            .attach_i2c(SENSOR_CHIP_INDEX, sensor_with_gap(22));
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        // Each bring-up starts by switching the board off.
+        wait_until("the hot chain was not restarted", || {
+            let log = log.0.lock().unwrap();
+            log.iter().filter(|e| *e == "off").count() >= 2
+        })
+        .await;
+        shutdown.send(()).unwrap();
+        time::timeout(Duration::from_millis(500), shutdown.closed())
+            .await
+            .expect("the thread went on with the restart");
+        assert_eq!(release_count(&log), 1);
+        let log = log.0.lock().unwrap();
+        assert_eq!(log.last().map(String::as_str), Some("off"));
+    }
+
+    #[tokio::test]
+    async fn the_hot_check_can_be_turned_off() {
+        let settings = ChainSettings {
+            hot_gap_c: Some(0.0),
+            ..hot_check_settings()
+        };
+        assert_not_restarted(settings, sensor_with_gap(22)).await;
+    }
+
+    #[tokio::test]
+    async fn a_board_without_a_diode_reading_is_never_hot() {
+        // With an open diode the chip temperature is only an estimate, so
+        // even a threshold below that estimate must not restart the chain.
+        let settings = ChainSettings {
+            hot_gap_c: Some(10.0),
+            ..hot_check_settings()
+        };
+        let mut sensor = sensor_with_gap(22);
+        sensor.registers.insert(0x02, 0x04);
+        assert_not_restarted(settings, sensor).await;
+    }
+
+    #[tokio::test]
+    async fn a_chain_that_stays_hot_is_left_up_in_the_end() {
+        let settings = ChainSettings {
+            hot_bring_up_tries: 2,
+            ..hot_check_settings()
+        };
+        let (mut thread, fake, log, _shutdown) = thread(62, settings);
+        // Few nonces per job, so the second bring-up is quick in a debug build.
+        fake.state().sim.nonce_window = 0..16;
+        fake.state()
+            .sim
+            .attach_i2c(SENSOR_CHIP_INDEX, sensor_with_gap(22));
+        let task = task_for(fixed_template(GeneralPurposeBits::full()));
+        thread.update_task(task).await.unwrap();
+        wait_until("no first restart", || release_count(&log) >= 2).await;
+        wait_until("no second restart", || release_count(&log) >= 3).await;
+        let temperature = thread.temperature();
+        wait_until("no reading after the last restart", || {
+            temperature.borrow().is_some()
+        })
+        .await;
+        let sent = fake.state().jobs_sent;
+        time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(release_count(&log), 3, "the first bring-up and two more");
+        assert!(fake.state().jobs_sent > sent, "the hot chain still mines");
+        assert!(thread.status().is_active);
     }
 
     #[tokio::test]
