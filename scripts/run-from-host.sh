@@ -13,6 +13,15 @@
 # /tmp/mujina-trial.out and its log to /tmp/mujina.log on the miner; to
 # end it early and hand the miner back to the stock miner:
 #   ssh root@MINER 'kill $(cat /tmp/mujina-trial.pid)'
+#
+# The scripts hide the pool login in what they print, so the saved
+# check-MINER.txt and trial-MINER.txt do not have it. They still have the
+# pool's address, and check-MINER.txt has the miner's host name, which on
+# Braiins OS usually ends in part of its MAC address. The file names
+# carry the miner's address. With MUJINA_LOG=trace the trial output can
+# also hold the pool's coinbase data, which can encode a payout address.
+# A log copied from the miner by hand, such as /tmp/mujina.log, has the
+# pool user in plain text.
 
 set -eu
 MINER=${1:?usage: run-from-host.sh MINER [MINUTES]}

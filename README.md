@@ -1,10 +1,26 @@
-# mujina-minerd for the Antminer S9: trial build
+# mujina-minerd for the Antminer S9: hot bring-up test build
 
 > This is a fork of mainline Mujina ([256foundation/mujina](https://github.com/256foundation/mujina)) that adds Antminer S9 support. It is not mainline or a Mujina distribution, and its work is meant to go upstream.
 
-Static armv7 musl build of `mujina-minerd`, made with `just build-s9`
-from the `s9` branch at c9a51eb.
-SHA256SUMS has its checksum.
+Static armv7 musl build of `mujina-minerd` from the `s9-hot-bringup`
+branch at 2ba9e3e, for testing that change on hardware. The trial build
+from `s9` is on the `s9-build` branch. SHA256SUMS has this build's
+checksum.
+
+This build adds a check after bring-up. From 45 to 180 seconds after a
+chain comes up, its hash thread compares the sensor's chip and board
+readings. A chip 18 °C or more above its board means the chain came up
+hot, and the thread power cycles it and brings it up again, at most
+three times in one run. The 18 °C default was measured at 550 MHz and
+applies only while the chain's mean clock is 575 MHz or less.
+`MUJINA_S9_HOT_GAP_C` sets a threshold for any clock, 0 turns the check
+off, and `MUJINA_S9_HOT_BRINGUP_TRIES` sets the number of tries. A
+restart now also finds the sensor again, a shutdown cuts a restart
+short, and the tuner starts its counts over after one.
+
+The scripts here hide the pool login in what they print.
+
+Everything below describes the earlier trial build and still holds.
 
 This build runs the FPGA core at its real 100 MHz clock, as Braiins OS
 21.04 does: UART divisor 107 at 115740 baud and 7 at 1.5625 Mbaud

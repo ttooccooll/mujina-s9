@@ -15,6 +15,9 @@
 # which this script checks is RAM. The stock miner is stopped with its
 # own init script and started again the same way when the run ends,
 # however it ends. A reboot also brings the stock miner back.
+#
+# What this script prints has the pool login hidden. The log itself does
+# not: mask the user in it before sharing it.
 
 set -u
 BIN=${BIN:-/tmp/mujina-minerd}
@@ -22,6 +25,20 @@ LOG=${LOG:-/tmp/mujina.log}
 MINUTES=${MINUTES:-10}
 
 die() { echo "trial: $*" >&2; exit 1; }
+
+# Copies stdin to stdout with the pool login hidden: the value after
+# "user=" or "user:" up to the next comma, a login inside a pool URL if
+# it has no comma, slash or space, the login in the Stratum messages
+# that MUJINA_LOG=trace writes, and any bech32 address left over. Basic
+# regular expressions only, for busybox.
+mask_login() {
+    sed -e 's/\(user[a-z]*"*[[:space:]]*[=:][[:space:]]*\)"[^"]*"/\1<hidden>/g' \
+        -e 's/\(user[a-z]*"*[[:space:]]*[=:][[:space:]]*\)[^,]*/\1<hidden>/g' \
+        -e 's#://[^/,[:space:]]*@#://<hidden>@#g' \
+        -e 's/\("mining\.authorize","params":\[\).*/\1"<hidden>"]}/' \
+        -e 's/\("mining\.submit","params":\[\)"[^"]*"/\1"<hidden>"/' \
+        -e 's/bc1[pq][0-9a-z]\{20,\}/<hidden>/g'
+}
 
 [ -x "$BIN" ] || die "$BIN is missing or not executable"
 fs=$(awk '$2 == "/tmp" { print $3 }' /proc/mounts)
@@ -55,10 +72,10 @@ if [ -z "${MUJINA_POOL_URL:-}" ]; then
             export MUJINA_POOL_USER="$(pool_value user)"
             pass=$(pool_value password)
             [ -n "$pass" ] && export MUJINA_POOL_PASS="$pass"
-            echo "trial: mining to the stock miner's pool $url"
+            echo "trial: mining to the stock miner's pool $url" | mask_login
             ;;
         "") echo "trial: no pool given and none in bosminer.toml; mining to the dummy source" ;;
-        *) echo "trial: stock pool $url is not Stratum V1; set MUJINA_POOL_URL" ;;
+        *) echo "trial: stock pool $url is not Stratum V1; set MUJINA_POOL_URL" | mask_login ;;
     esac
 fi
 
@@ -100,7 +117,7 @@ pid=$!
 end=$(( $(date +%s) + MINUTES * 60 ))
 while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
     sleep 10
-    [ "${QUIET:-0}" = 1 ] || tail -n 2 "$LOG"
+    [ "${QUIET:-0}" = 1 ] || tail -n 2 "$LOG" | mask_login
 done
 
 if kill -0 "$pid" 2>/dev/null; then
@@ -111,4 +128,4 @@ else
     wait "$pid" 2>/dev/null
 fi
 echo "trial: last lines of the log"
-tail -n 40 "$LOG"
+tail -n 40 "$LOG" | mask_login
