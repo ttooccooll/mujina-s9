@@ -154,7 +154,7 @@ about 1015 W on the same machine.
 | `MUJINA_S9_TICKET_DIFF` | `64` | Difficulty of the nonces the chips report. |
 | `MUJINA_S9_QUEUE_JOBS` | `8` | Jobs queued in the FPGA. |
 | `MUJINA_S9_ACCEPT_FEWER_CHIPS` | off | Mine on a board that answers with fewer than 63 chips. |
-| `MUJINA_S9_HOT_GAP_C` | `18` up to 575 MHz | Bring a chain up again if its sensor chip reads this many °C or more above the board, 10 to 50. 0 turns the check off. Unset, a chain with a mean clock above 600 MHz is not checked; a value set here applies at any clock. |
+| `MUJINA_S9_HOT_GAP_C` | `18` up to 575 MHz | Bring a chain up again if its sensor chip reads this many °C or more above the board, 10 to 50. 0 turns the check off. Unset, a chain with a mean clock above 575 MHz is not checked; a value set here applies at any clock. |
 | `MUJINA_S9_HOT_BRINGUP_TRIES` | `3` | Most times each chain is brought up again for running hot, 0 to 10. 0 only logs a hot chain. |
 | `MUJINA_S9_TARGET_TEMP` | `80` | Chip temperature the fans aim for, in °C. |
 | `MUJINA_S9_HOT_TEMP` | `95` | Fans at full speed from here. |
